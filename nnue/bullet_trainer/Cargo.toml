@@ -1,0 +1,9 @@
+[package]
+name = "chessbot-nnue-trainer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Bullet GPU trainer with CUDA backend enabled (required for NVIDIA GPUs).
+# Requires: Rust (rustup), NVIDIA CUDA Toolkit, and Visual Studio C++ Build Tools on Windows.
+bullet_lib = { git = "https://github.com/jw1912/bullet", branch = "main", package = "bullet_lib", features = ["cuda"] }

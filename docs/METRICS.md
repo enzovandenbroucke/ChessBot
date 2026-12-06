@@ -52,6 +52,41 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "& .\metrics.ps1 -Mode st
 want to measure. Full multi-version runs take a long time. The settings are
 configurable through `metrics.ps1` and `benchmarks/run.py --help`.
 
+## Compare two builds of the same version
+
+Build the baseline and candidate with the same compiler and optimization flags. Use
+`build-benchmarks.ps1 -Versions 17 -OutDir <directory>` from each source snapshot
+and keep the executables in separate directories. Run the following commands
+from `bitboards` with the benchmark Python interpreter. The MSYS virtual
+environment uses `bin/python.exe` in place of `Scripts/python.exe`.
+
+```powershell
+$benchmarkPython = '.\build\metrics-venv\Scripts\python.exe'
+& $benchmarkPython .\benchmarks\ab.py match --baseline-binary .\build\ab-baseline\v17.exe --candidate-binary .\build\ab-candidate\v17.exe --pairs 250 --time-control 3000+50 --time-control 30000+300
+& $benchmarkPython .\benchmarks\ab.py diagnostics --baseline-binary .\build\ab-baseline\v17.exe --candidate-binary .\build\ab-candidate\v17.exe --nodes 20000 --nodes 200000
+```
+
+The match runner plays both colors from the same openings at each cadence.
+Use `--fixed-ms 100` in place of `--time-control` to give both builds the same
+per-move budget and remove the effect of clock allocation. To measure transfer
+to an external opponent, add `--stockfish .\stockfish.exe --sf-elo 2770`.
+Omit `--sf-elo` for full-strength Stockfish. Each Stockfish comparison uses
+the same openings and cadence as the direct match and has its own score and
+paired confidence interval.
+
+Diagnostics require both binaries to support `search nodes`. They clear the
+search caches before each position and record the legal move, counted nodes,
+completed depth, search time and last completed score from each build. The
+score is from the perspective of the side to move. Use `--positions` to select
+a set of diagnostic FENs. With the same binary on both sides, move, node count,
+completed depth and score should repeat. Wall time can vary.
+
+Both commands disable the opening book, save binary and dataset hashes in
+`metadata.json`, and write `summary.json` alongside the raw game or diagnostic
+records. Compiler settings are recorded when a build's directory contains
+`build-info.json`. The default output directory is a new timestamp under
+`build/ab/`. Use `--out` to choose a new result directory.
+
 ## Indicators
 
 | Metric | Definition |

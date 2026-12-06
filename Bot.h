@@ -31,7 +31,11 @@ static inline void swap(Position *pos, int i, int j){
 static inline bool checkStopConditions(Position* pos) {
     if (pos->stopSearch || (pos->historyPly > 0 && (pos->halfMove >= 100 || isRepetition(pos)))) return true;
     if ((pos->nodeCount++ & 2047) == 0) {
-        if (get_real_time_ms() - pos->startTime > pos->timeLimit) {
+        if (!pos->infiniteSearch && get_real_time_ms() - pos->startTime >= pos->timeLimit) {
+            pos->stopSearch = true;
+            return true;
+        }
+        if (pos->pollStop && pos->pollStop()) {
             pos->stopSearch = true;
             return true;
         }
@@ -41,8 +45,25 @@ static inline bool checkStopConditions(Position* pos) {
 
 static inline bool checkTimeOnly(Position* pos) {
     if (pos->stopSearch) return true;
+#ifdef CHESSBOT_SEARCH_NODE_LIMIT
+    if (CHESSBOT_SEARCH_NODE_LIMIT > 0) {
+        if (pos->nodeCount >= (uint64_t)CHESSBOT_SEARCH_NODE_LIMIT) pos->stopSearch = true;
+        else pos->nodeCount++;
+        return pos->stopSearch;
+    }
+#endif
+    if (pos->nodeLimit > 0) {
+        if (pos->nodeCount >= pos->nodeLimit) {
+            pos->stopSearch = true;
+            return true;
+        }
+    }
     if ((pos->nodeCount++ & 2047) == 0) {
-        if (get_real_time_ms() - pos->startTime > pos->timeLimit) {
+        if (!pos->infiniteSearch && get_real_time_ms() - pos->startTime >= pos->timeLimit) {
+            pos->stopSearch = true;
+            return true;
+        }
+        if (pos->pollStop && pos->pollStop()) {
             pos->stopSearch = true;
             return true;
         }
@@ -96,7 +117,7 @@ static inline uint64_t makeFromOpeningMove(Position *pos){
     if (count == 0 || totalWeight == 0) return 0;
 
     uint32_t randomPoint = (uint32_t)rand() % totalWeight;
-    PolyglotEntry selectedEntry;
+    PolyglotEntry selectedEntry = options[0];
     uint32_t currentSum = 0;
 
     for (long i = 0; i < count; i++) {
@@ -112,6 +133,10 @@ static inline uint64_t makeFromOpeningMove(Position *pos){
     int bookTo   = smove & 0x3F;
     int bookFrom = (smove >> 6) & 0x3F;
     int promPiece = (smove >> 12) & PieceCache;
+    if ((bookFrom == 4 || bookFrom == 60) && isKing(pos->board[bookFrom])) {
+        if (bookTo == bookFrom + 3) bookTo = bookFrom + 2;
+        else if (bookTo == bookFrom - 4) bookTo = bookFrom - 2;
+    }
     if (promPiece != 0) {
         promPiece++; //standard encoding : Knight = 1, Bishop = 2, Rook = 3, Queen = 4 -> add one to get our pieceCodes
     }
@@ -233,7 +258,7 @@ static inline int getLeastValuableAttacker(Position* pos, uint64_t myAttackers, 
     return Vacant;
 }
 
-static inline int see(Position* pos, uint64_t m) {
+static inline int evaluateExchange(Position* pos, uint64_t m, bool legalRecaptures) {
     int from = prev(m);
     int to = next(m);
     int cap = captured(m);
@@ -258,6 +283,8 @@ static inline int see(Position* pos, uint64_t m) {
         int delta = to % 8 - from % 8;
         occupied ^= (1ULL << (from + delta));
     }
+    uint64_t target = 1ULL << to;
+    if (legalRecaptures) occupied |= target;
 
     // Include queens in both sliding-attacker masks for x-rays.
     uint64_t bishops = pos->pieces[WHITE_INDEX][Bishop] | pos->pieces[BLACK_INDEX][Bishop] |
@@ -270,17 +297,30 @@ static inline int see(Position* pos, uint64_t m) {
     while (d<31) {
         d++;
         gain[d] = pieceValue(victim) - gain[d - 1];
-        if (gain[d] < 0) break;
 
         uint64_t myAttackers = attackers & pos->byColor[side];
         if (!myAttackers) break;
 
         int nextSq = -1;
         int nextPiece = getLeastValuableAttacker(pos, myAttackers, side, &nextSq);
+        if (legalRecaptures) {
+            if (victim == King) break;
+            int king = side == WHITE_INDEX ? pos->KSquare : pos->kSquare;
+            while (nextPiece != Vacant) {
+                uint64_t fromBit = 1ULL << nextSq;
+                uint64_t after = occupied & ~fromBit;
+                int kingAfter = nextPiece == King ? to : king;
+                uint64_t threats = getAllAttackers(pos, kingAfter, after, bishops, rooks);
+                if (!(threats & pos->byColor[side ^ 1] & after & ~target)) break;
+
+                myAttackers &= ~fromBit;
+                nextPiece = getLeastValuableAttacker(pos, myAttackers, side, &nextSq);
+            }
+        }
         if (nextPiece == Vacant || nextSq < 0) break;
 
         // A king cannot recapture onto a defended square.
-        if (nextPiece == King && (attackers & pos->byColor[side ^ 1])) {
+        if (!legalRecaptures && nextPiece == King && (attackers & pos->byColor[side ^ 1])) {
             break;
         }
 
@@ -303,6 +343,14 @@ static inline int see(Position* pos, uint64_t m) {
     }
 
     return gain[0];
+}
+
+static inline int see(Position* pos, uint64_t m) {
+    return evaluateExchange(pos, m, false);
+}
+
+static inline int seeLegal(Position* pos, uint64_t m) {
+    return evaluateExchange(pos, m, true);
 }
 
 #endif

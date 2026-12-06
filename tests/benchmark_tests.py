@@ -123,7 +123,7 @@ class RefereeTests(unittest.TestCase):
     def test_stockfish_receives_equal_decimal_increments_for_both_colors(self):
         import run
         class FakeAdapter:
-            def __init__(self, *args): pass
+            def __init__(self, *args, **kwargs): pass
             def reset(self, *args): pass
             def close(self): pass
         args = SimpleNamespace(base_ms=3000,increment_ms=50,max_plies=1,match_mode='clock',binaries=None)
@@ -170,7 +170,7 @@ class RefereeTests(unittest.TestCase):
         import run
         class FakeAdapter:
             response = dict(move='a2a3',elapsed_ms=1,nodes=1,depth=1)
-            def __init__(self,*args): pass
+            def __init__(self,*args,**kwargs): pass
             def reset(self,*args): pass
             def close(self): pass
             def search(self,*args): return self.response
@@ -186,6 +186,139 @@ class RefereeTests(unittest.TestCase):
                 self.assertEqual(score,expected)
                 self.assertTrue(termination.startswith(reason))
                 self.assertIn('Termination',outputs['pgn'].getvalue())
+
+
+@unittest.skipUnless(importlib.util.find_spec('chess'), 'A/B harness needs the independent referee')
+class ABTests(unittest.TestCase):
+    def test_parallel_pairs_keep_stockfish_processes_separate_and_match_by_index(self):
+        from collections import Counter
+        from io import StringIO
+        import json
+        from threading import Barrier
+        from run import match
+
+        references = (object(), object())
+        overlap = Barrier(2, timeout=3)
+
+        def fake_game(white, black, fen, ref, elo, args, game_id, outputs):
+            index, swapped = map(int, game_id.rsplit(':', 2)[1:])
+            if not swapped:
+                overlap.wait()
+            for key in ('games', 'pgn', 'searches'):
+                outputs[key].write(json.dumps({'id': game_id, 'worker': references.index(ref)}) + '\n')
+            return float(index == swapped), 'completed'
+
+        outputs = {key: StringIO() for key in ('games', 'pgn', 'searches')}
+        with patch('run.game', side_effect=fake_game):
+            result = match('candidate', 'Stockfish', ['a', 'b'], references[0], 2770,
+                           SimpleNamespace(seed=17), outputs, 'parallel', capture_pairs=True,
+                           jobs=2, stockfish_workers=references)
+        self.assertEqual(result['pair_scores'], [[1, 1], [0, 0]])
+        self.assertEqual(result['games'], 4)
+        rows = [json.loads(line) for line in outputs['games'].getvalue().splitlines()]
+        self.assertEqual(Counter(row['worker'] for row in rows), {0: 2, 1: 2})
+        self.assertEqual(rows[0]['id'].rsplit(':', 1)[0], rows[1]['id'].rsplit(':', 1)[0])
+
+    def test_stockfish_delta_uses_only_common_complete_pairs(self):
+        from ab import stockfish_delta
+
+        baseline = [[0, .5], [.5, 1], [None, 0]]
+        candidate = [[.5, .5], [1, .5], [1, 1]]
+        result = stockfish_delta(baseline, candidate, 17)
+        self.assertEqual(result['common_pairs'], 2)
+        self.assertEqual(result['score_delta'], .125)
+        self.assertGreater(result['elo_delta'], 0)
+        self.assertIsNone(stockfish_delta(baseline[2:], candidate[2:], 17)['score_delta'])
+
+    def test_cadences_and_stockfish_use_the_same_openings(self):
+        import ab
+        import json
+        import tempfile
+
+        class Stockfish:
+            id = {'name': 'test'}
+            options = {'UCI_Elo': SimpleNamespace(min=1320, max=3190)}
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def configure(self, options): self.configuration = options
+
+        calls = []
+        def fake_match(challenger, opponent, fens, sf, elo, args, outputs, label, *, capture_pairs=False):
+            calls.append((challenger, opponent, tuple(fens), args.base_ms, args.increment_ms, elo))
+            result = summarize_pairs([[.5, .5]])
+            result.update(reference_elo=elo, calibrated_elo_estimate=elo)
+            if capture_pairs:
+                result['pair_scores'] = [[.5, .5], [.5, .5]]
+            return result
+
+        sf = Stockfish()
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            baseline = directory / 'known-good.exe'
+            candidate = directory / 'patch.exe'
+            opponent = directory / 'stockfish.exe'
+            out = directory / 'results'
+            for binary in (baseline, candidate, opponent):
+                binary.write_bytes(binary.name.encode())
+            with patch('ab.match', side_effect=fake_match), \
+                 patch('ab.chess.engine.SimpleEngine.popen_uci', return_value=sf):
+                ab.main(['match', '--baseline-binary', str(baseline), '--candidate-binary', str(candidate),
+                         '--stockfish', str(opponent), '--sf-elo', '2770', '--out', str(out), '--pairs', '2',
+                         '--time-control', '3000+50', '--time-control', '30000+300'])
+            metadata = json.loads((out / 'metadata.json').read_text(encoding='utf-8'))
+            summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(metadata['status'], 'completed')
+            self.assertEqual(Path(metadata['binaries']['baseline']['path']), baseline)
+            self.assertNotEqual(metadata['binaries']['baseline']['sha256'], metadata['binaries']['candidate']['sha256'])
+            self.assertEqual([len(cadence['matches']) for cadence in summary], [3, 3])
+            self.assertEqual([cadence['stockfish_delta']['score_delta'] for cadence in summary], [0, 0])
+
+        self.assertEqual(sf.configuration, dict(Threads=1, Hash=32, UCI_LimitStrength=True))
+        self.assertEqual(len({call[2] for call in calls}), 1)
+        self.assertEqual([call[:2] for call in calls], [
+            ('candidate', 'baseline'), ('baseline', 'Stockfish'), ('candidate', 'Stockfish')
+        ] * 2)
+        self.assertEqual([call[3:] for call in calls],
+                         [(3000, 50, None), (3000, 50, 2770), (3000, 50, 2770),
+                          (30000, 300, None), (30000, 300, 2770), (30000, 300, 2770)])
+
+    def test_diagnostics_reset_each_position_and_record_both_replies(self):
+        import ab
+        import chess
+        import json
+        import tempfile
+
+        class FakeAdapter:
+            def __init__(self, name, binaries, *, executable):
+                self.name = name
+                calls.append(executable)
+            def reset(self): calls.append('reset')
+            def close(self): pass
+            def search(self, board, mode, budget):
+                calls.append((mode, budget))
+                return dict(move='e2e4' if self.name == 'baseline' else 'd2d4',
+                            nodes=budget, depth=4, elapsed_ms=10)
+
+        calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            out = directory / 'results'
+            binary = directory / 'chessbot.exe'
+            binary.write_bytes(b'placeholder')
+            dataset = directory / 'positions.txt'
+            dataset.write_text(chess.STARTING_FEN + '\n', encoding='utf-8')
+            with patch('ab.Adapter', FakeAdapter):
+                ab.main(['diagnostics', '--baseline-binary', str(binary), '--candidate-binary', str(binary),
+                         '--out', str(out), '--positions', str(dataset), '--nodes', '1000', '--nodes', '2000'])
+            records = [json.loads(line) for line in (out / 'diagnostics.jsonl').read_text().splitlines()]
+            self.assertEqual([record['budget_nodes'] for record in records], [1000, 2000])
+            self.assertEqual(records[0]['candidate']['move'], 'd2d4')
+            self.assertEqual(records[0]['baseline']['move'], 'e2e4')
+            summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(summary[0]['differences'], dict(move=1, nodes=0, depth=0, score=0))
+        self.assertEqual(calls[:2], [binary, binary])
+        self.assertEqual(calls[2:], ['reset', ('nodes', 1000), 'reset', ('nodes', 1000),
+                                    'reset', ('nodes', 2000), 'reset', ('nodes', 2000)])
 
 
 @unittest.skipUnless(os.environ.get('CHESSBOT_BENCH_INTEGRATION'), 'Enable native adapter integration explicitly')
@@ -215,6 +348,27 @@ class AdapterIntegrationTests(unittest.TestCase):
                     self.assertEqual(result['nodes'],0)
                 finally:
                     client.close()
+
+    def test_v17_fixed_node_search_is_repeatable(self):
+        import chess
+        from run import Adapter, ROOT
+        binaries = Path(os.environ.get('CHESSBOT_BENCH_BINARIES', ROOT/'build/benchmarks'))
+        client = Adapter('candidate', None, executable=binaries/'v17.exe')
+        try:
+            board = chess.Board()
+            replies = []
+            for _ in range(2):
+                client.reset()
+                replies.append(client.search(board, 'nodes', 20000))
+            first, second = replies
+            self.assertIn(chess.Move.from_uci(first['move']), board.legal_moves)
+            self.assertGreater(first['depth'], 0)
+            self.assertEqual(first['nodes'], 20000)
+            self.assertIsInstance(first['score'], int)
+            for field in ('move', 'nodes', 'depth', 'score'):
+                self.assertEqual(first[field], second[field])
+        finally:
+            client.close()
 
     def test_book_loading_use_exit_reset_and_fixed_search(self):
         import chess

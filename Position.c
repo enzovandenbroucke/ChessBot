@@ -52,7 +52,7 @@ static void recomputeBitboards(Position* pos){
 }
 
 void printBoard(Position* pos){
-    for(int i = 56; i >= 0; i--){
+    for(int i = 56; i >= 0; i++){
         int p = pos->board[i];
         if(p == Vacant){
             printf(". ");
@@ -116,9 +116,6 @@ Position* allocateMemory(){
     }
 
     if(!precomputed){
-        tTable = calloc(TT_SIZE,sizeof(TTEntry));
-        pvLength = calloc(MAX_DEPTH+1,sizeof(int));
-        pvTable = calloc(MAX_DEPTH*(MAX_DEPTH+1),sizeof(uint64_t));
         initOpeningBook(openingBookPath());
         precomputed = true;
     }
@@ -130,20 +127,11 @@ static void fenToBoard(Position* pos, char* s){
     char fenCopy[128];
     strncpy(fenCopy, s, sizeof(fenCopy) - 1);
     fenCopy[sizeof(fenCopy) - 1] = '\0';
-    char** words = malloc(6 * sizeof(char*));
-    assert(words != NULL);
-    for (int i = 0; i < 6; i++){
-        char* w = strtok(i == 0 ? fenCopy : NULL, " ");
-        if (w != NULL) {
-            words[i] = malloc((strlen(w) + 1) * sizeof(char));
-            strcpy(words[i], w);
-        } else if(i == 3) {
-            words[i] = malloc(2*sizeof(char));
-            strcpy(words[i],"-");
-        } else {
-            words[i] = malloc(2 * sizeof(char));
-            strcpy(words[i], i == 4 ? "0" : "1");
-        }
+    const char* words[] = {"1", "1", "1", "-", "0", "1"};
+    char* cursor = fenCopy;
+    for (int i = 0; i < 6; i++) {
+        char* field = nextFenField(&cursor);
+        if (field) words[i] = field;
     }
 
     int square = 56;
@@ -226,17 +214,15 @@ static void fenToBoard(Position* pos, char* s){
 
     pos->halfMove = atoi(words[4]);
     pos->fullMove = atoi(words[5]);
-
-    for (int j = 0; j < 6; j++){
-        free(words[j]);
-    }
-    free(words);
 }
 
 void initBoard(Position* pos,char* fen){
 
     pos->historyPly = 0;
+    pos->repetitionStart = 0;
     pos->currentDepth = 0;
+    pos->nnuePly = 0;
+    pos->nnueStack[0].computed = false;
     pos->inBook = true;
     pos->nodeCount = 0;
     pos->stopSearch = false;
@@ -265,9 +251,14 @@ void freePosition(Position *pos){
 void freeGlobalData(){
     free(bookEntries);
     bookEntries = NULL;
+    bookSize = 0;
     free(tTable);
+    tTable = NULL;
     free(pvLength);
+    pvLength = NULL;
     free(pvTable);
+    pvTable = NULL;
+    precomputed = false;
 }
 
 void squareToString(char* res,int square){
@@ -344,18 +335,37 @@ void boardToFen(Position* pos,char* w){
     w[position] = '\0';
 }
 
-bool isRepetition(Position *pos){
-    // We can stop at last irreversible move (capture/pawn push)
+static bool hasRepetitions(const Position* pos, int previousMatches) {
     int limit = pos->historyPly - pos->halfMove;
-    if (limit < 0) limit = 0;
+    if (limit < pos->repetitionStart) limit = pos->repetitionStart;
 
-    // We navigate 2 by 2 because of the turns
-    // historyPly - 4 is the first time a repetition could occur
     for (int i = pos->historyPly - 4; i >= limit; i -= 2) {
-        if (pos->hashHistory[i] == pos->currentHash) {
-            return true;
-        }
+        if (pos->hashHistory[i] == pos->currentHash && --previousMatches == 0) return true;
     }
     return false;
+}
+
+bool isRepetition(Position* pos) {
+    return hasRepetitions(pos, 1);
+}
+
+bool isThreefoldRepetition(const Position* pos) {
+    return hasRepetitions(pos, 2);
+}
+
+bool hasInsufficientMaterial(const Position* pos) {
+    uint64_t majorOrPawn = 0;
+    for (int side = WHITE_INDEX; side <= BLACK_INDEX; side++) {
+        majorOrPawn |= pos->pieces[side][Pawn] | pos->pieces[side][Rook] | pos->pieces[side][Queen];
+    }
+    if (majorOrPawn) return false;
+
+    uint64_t bishops = pos->pieces[WHITE_INDEX][Bishop] | pos->pieces[BLACK_INDEX][Bishop];
+    uint64_t knights = pos->pieces[WHITE_INDEX][Knight] | pos->pieces[BLACK_INDEX][Knight];
+    uint64_t minors = bishops | knights;
+    if ((minors & (minors - 1)) == 0) return true;
+
+    const uint64_t darkSquares = 0xaa55aa55aa55aa55ULL;
+    return !knights && (!(bishops & darkSquares) || !(bishops & ~darkSquares));
 }
 

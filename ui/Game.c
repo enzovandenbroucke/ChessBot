@@ -5,10 +5,17 @@
  * This is a structural guard, not a proof that a position is reachable.
  */
 static bool validFen(const char* fen) {
-    char board[72], side[2], rights[5], ep[3], half[12], full[12], extra;
-    if (!fen || strlen(fen) >= 128 ||
-        sscanf(fen, "%71s %1s %4s %2s %11s %11s %c",
-               board, side, rights, ep, half, full, &extra) != 6) return false;
+    char fields[128];
+    if (!fen || strlen(fen) >= sizeof(fields)) return false;
+    strcpy(fields, fen);
+    char* cursor = fields;
+    const char* board = nextFenField(&cursor);
+    const char* side = nextFenField(&cursor);
+    const char* rights = nextFenField(&cursor);
+    const char* ep = nextFenField(&cursor);
+    const char* half = nextFenField(&cursor);
+    const char* full = nextFenField(&cursor);
+    if (!full || nextFenField(&cursor)) return false;
     if (strcmp(side, "w") && strcmp(side, "b")) return false;
     int rank = 7, file = 0, whiteKings = 0, blackKings = 0;
     int pieces = 0, whiteKing = -1, blackKing = -1;
@@ -71,16 +78,17 @@ void refreshGame(Game* game) {
     game->legalCount = (int)pos->moves[0];
     if (game->legalCount > MAX_MOVES) {
         game->legalCount = 0;
-        game->status = "Unsupported position: move count";
+        game->result = GAME_HISTORY_LIMIT;
         return;
     }
     memcpy(game->legalMoves, pos->moves + 1, game->legalCount * sizeof(uint64_t));
     game->whiteScore = evalNewWhite(pos);
-    if (!game->legalCount) game->status = isInCheck(pos) ? "Checkmate" : "Stalemate";
-    else if (pos->halfMove >= 100) game->status = "Draw: fifty-move rule";
-    else if (isRepetition(pos)) game->status = "Draw: engine repetition rule";
-    else if (game->historyCursor >= UI_MAX_HISTORY) game->status = "History limit reached";
-    else game->status = isInCheck(pos) ? "Check" : "Playing";
+    if (!game->legalCount) game->result = isInCheck(pos) ? GAME_CHECKMATE : GAME_STALEMATE;
+    else if (pos->halfMove >= 100) game->result = GAME_FIFTY_MOVES;
+    else if (isThreefoldRepetition(pos)) game->result = GAME_THREEFOLD;
+    else if (hasInsufficientMaterial(pos)) game->result = GAME_INSUFFICIENT_MATERIAL;
+    else if (game->historyCursor >= UI_MAX_HISTORY) game->result = GAME_HISTORY_LIMIT;
+    else game->result = GAME_PLAYING;
 }
 
 bool loadGame(Game* game, const char* fen) {
@@ -111,8 +119,7 @@ uint64_t findGameMove(const Game* game, int from, int to, int promotionType) {
 }
 
 bool playGameMove(Game* game, uint64_t candidate) {
-    if (!candidate || game->historyCursor >= UI_MAX_HISTORY ||
-        game->position->halfMove >= 100 || isRepetition(game->position)) return false;
+    if (!candidate || game->result != GAME_PLAYING) return false;
     for (int i = 0; i < game->legalCount; i++) {
         uint64_t m = game->legalMoves[i];
         if (toSmallMove(m) != toSmallMove(candidate)) continue;

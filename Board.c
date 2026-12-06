@@ -10,18 +10,84 @@ static inline void addMove(Position* pos, uint64_t m) {
     pos->moves[startIndex + count] = m;
 }
 
+#define FILE_A_MASK 0x0101010101010101ULL
+#define FILE_H_MASK 0x8080808080808080ULL
+
+static inline void addPawnPromotions(Position* pos, int from, int to, int colorBit, int cap, int state) {
+    uint64_t base = mvScore[8 * cap | Pawn];
+    addMove(pos, make(from, to, Queen  | colorBit, cap, state, 0, base + ((uint64_t)PROMOTION_BONUS << 41)));
+    addMove(pos, make(from, to, Rook   | colorBit, cap, state, 0, base + ((uint64_t)UNDERPROMOTION_BONUS << 41)));
+    addMove(pos, make(from, to, Knight | colorBit, cap, state, 0, base + ((uint64_t)UNDERPROMOTION_BONUS << 41)));
+    addMove(pos, make(from, to, Bishop | colorBit, cap, state, 0, base + ((uint64_t)UNDERPROMOTION_BONUS << 41)));
+}
+
+static void genPawnCapturesWhite(Position* pos, int state) {
+    uint64_t bbPawns = pos->pieces[WHITE_INDEX][Pawn];
+    uint64_t enemies = pos->byColor[BLACK_INDEX];
+    uint64_t leftCaps = ((bbPawns & ~FILE_A_MASK) << 7) & enemies;
+    while (leftCaps) {
+        int to = __builtin_ctzll(leftCaps);
+        leftCaps &= leftCaps - 1;
+        int cap = pos->board[to];
+        if (to > 55) addPawnPromotions(pos, to - 7, to, White, cap, state);
+        else addMove(pos, makeOrdinaryMove(to - 7, to, cap, state, mvScore[8 * cap | Pawn]));
+    }
+    uint64_t rightCaps = ((bbPawns & ~FILE_H_MASK) << 9) & enemies;
+    while (rightCaps) {
+        int to = __builtin_ctzll(rightCaps);
+        rightCaps &= rightCaps - 1;
+        int cap = pos->board[to];
+        if (to > 55) addPawnPromotions(pos, to - 9, to, White, cap, state);
+        else addMove(pos, makeOrdinaryMove(to - 9, to, cap, state, mvScore[8 * cap | Pawn]));
+    }
+    if (pos->enPassant >= 0) {
+        uint64_t epAttackers = pawnAttacks[BLACK_INDEX][pos->enPassant] & bbPawns;
+        while (epAttackers) {
+            int from = __builtin_ctzll(epAttackers);
+            epAttackers &= epAttackers - 1;
+            addMove(pos, makeMoveWithoutPromotion(from, pos->enPassant, Pawn | Black, state, 1, mvScore[8 * Pawn | Pawn]));
+        }
+    }
+}
+
+static void genPawnCapturesBlack(Position* pos, int state) {
+    uint64_t bbPawns = pos->pieces[BLACK_INDEX][Pawn];
+    uint64_t enemies = pos->byColor[WHITE_INDEX];
+    uint64_t leftCaps = ((bbPawns & ~FILE_A_MASK) >> 9) & enemies;
+    while (leftCaps) {
+        int to = __builtin_ctzll(leftCaps);
+        leftCaps &= leftCaps - 1;
+        int cap = pos->board[to];
+        if (to < 8) addPawnPromotions(pos, to + 9, to, Black, cap, state);
+        else addMove(pos, makeOrdinaryMove(to + 9, to, cap, state, mvScore[8 * cap | Pawn]));
+    }
+    uint64_t rightCaps = ((bbPawns & ~FILE_H_MASK) >> 7) & enemies;
+    while (rightCaps) {
+        int to = __builtin_ctzll(rightCaps);
+        rightCaps &= rightCaps - 1;
+        int cap = pos->board[to];
+        if (to < 8) addPawnPromotions(pos, to + 7, to, Black, cap, state);
+        else addMove(pos, makeOrdinaryMove(to + 7, to, cap, state, mvScore[8 * cap | Pawn]));
+    }
+    if (pos->enPassant >= 0) {
+        uint64_t epAttackers = pawnAttacks[WHITE_INDEX][pos->enPassant] & bbPawns;
+        while (epAttackers) {
+            int from = __builtin_ctzll(epAttackers);
+            epAttackers &= epAttackers - 1;
+            addMove(pos, makeMoveWithoutPromotion(from, pos->enPassant, Pawn | White, state, 1, mvScore[8 * Pawn | Pawn]));
+        }
+    }
+}
+
 static void genPawnMovesWhite(Position* pos, int state){
     uint64_t bbPawns = pos->pieces[WHITE_INDEX][Pawn];
     uint64_t singlePushs = (bbPawns << 8) & (~pos->occupied);
-    uint64_t doublePushs = (singlePushs << 8) & (~pos->occupied) & (0b11111111ULL << 24);
+    uint64_t doublePushs = (singlePushs << 8) & (~pos->occupied) & (0xFFULL << 24);
     while(singlePushs){
         int sq = __builtin_ctzll(singlePushs);
         singlePushs &= singlePushs-1;
         if(sq > 55){
-            addMove(pos,make(sq-8,sq,Queen | White ,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-            addMove(pos,make(sq-8,sq,Rook  | White,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            addMove(pos,make(sq-8,sq,Knight| White,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            addMove(pos,make(sq-8,sq,Bishop| White,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
+            addPawnPromotions(pos, sq - 8, sq, White, Vacant, state);
         } else {
             addMove(pos,makeOrdinaryMove(sq-8,sq,Vacant,state,mvScore[8*Vacant|Pawn]));
         }
@@ -31,53 +97,18 @@ static void genPawnMovesWhite(Position* pos, int state){
         doublePushs &= doublePushs-1;
         addMove(pos,makeOrdinaryMove(sq-16,sq,Vacant,state,mvScore[8*Vacant|Pawn]));
     }
-    while(bbPawns){
-        int startSq = __builtin_ctzll(bbPawns);
-        bbPawns &= bbPawns - 1;
-        uint64_t attacks = pawnAttacks[WHITE_INDEX][startSq] & pos->byColor[BLACK_INDEX];
-        if(((attacks >> (startSq+7)) & 1ULL) == 1ULL){
-            if(startSq > 47){
-                int q = pos->board[startSq+7];
-                addMove(pos,make(startSq,startSq+7,Queen | White ,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Rook  | White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Knight| White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Bishop| White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq+7,pos->board[startSq+7],state,mvScore[8*pos->board[startSq+7]|Pawn]));
-            }
-        }
-        if(startSq < 55 && (((attacks >> (startSq + 9)) & 1ULL) == 1ULL)){
-            if(startSq > 47){
-                int q = pos->board[startSq+9];
-                addMove(pos,make(startSq,startSq+9,Queen | White ,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Rook  | White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Knight| White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Bishop| White,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq+9,pos->board[startSq+9],state,mvScore[8*pos->board[startSq+9]|Pawn]));
-            }
-        }
-
-        if(pos->enPassant >= 0 && pos->enPassant == startSq+7 && startSq%8 > 0)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq+7,Pawn | Black,state,1,mvScore[8*Pawn|Pawn]));
-        if(pos->enPassant >= 0 && pos->enPassant == startSq+9 && startSq%8 < 7)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq+9,Pawn | Black,state,1,mvScore[8*Pawn|Pawn]));
-    }
+    genPawnCapturesWhite(pos, state);
 }
 
 static void genPawnMovesBlack(Position* pos, int state){
     uint64_t bbPawns = pos->pieces[BLACK_INDEX][Pawn];
     uint64_t singlePushs = (bbPawns >> 8) & (~pos->occupied);
-    uint64_t doublePushs = (singlePushs >> 8) & (~pos->occupied) & (0b11111111ULL << 32);
+    uint64_t doublePushs = (singlePushs >> 8) & (~pos->occupied) & (0xFFULL << 32);
     while(singlePushs){
         int sq = __builtin_ctzll(singlePushs);
         singlePushs &= singlePushs-1;
         if(sq < 8){
-            addMove(pos,make(sq+8,sq,Queen | Black ,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-            addMove(pos,make(sq+8,sq,Rook  | Black,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            addMove(pos,make(sq+8,sq,Knight| Black,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            addMove(pos,make(sq+8,sq,Bishop| Black,Vacant,state,0,mvScore[8*Vacant|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
+            addPawnPromotions(pos, sq + 8, sq, Black, Vacant, state);
         } else {
             addMove(pos,makeOrdinaryMove(sq+8,sq,Vacant,state,mvScore[8*Vacant|Pawn]));
         }
@@ -87,39 +118,7 @@ static void genPawnMovesBlack(Position* pos, int state){
         doublePushs &= doublePushs-1;
         addMove(pos,makeOrdinaryMove(sq+16,sq,Vacant,state,mvScore[8*Vacant|Pawn]));
     }
-    while(bbPawns){
-        int startSq = __builtin_ctzll(bbPawns);
-        bbPawns &= bbPawns - 1;
-        uint64_t attacks = pawnAttacks[BLACK_INDEX][startSq] & pos->byColor[WHITE_INDEX];
-        if(((attacks >> (startSq-7)) & 1ULL) == 1ULL){
-            if(startSq < 16){
-                int q = pos->board[startSq-7];
-                addMove(pos,make(startSq,startSq-7,Queen | Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Rook  | Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Knight| Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Bishop| Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq-7,pos->board[startSq-7],state,mvScore[8*pos->board[startSq-7]|Pawn]));
-            }
-        }
-        if(startSq > 8 && (((attacks >> (startSq - 9)) & 1ULL) == 1ULL)){
-            if(startSq < 16){
-                int q = pos->board[startSq-9];
-                addMove(pos,make(startSq,startSq-9,Queen | Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Rook  | Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Knight| Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Bishop| Black,q,state,0,mvScore[8*q|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq-9,pos->board[startSq-9],state,mvScore[8*pos->board[startSq-9]|Pawn]));
-            }
-        }
-
-        //Now en passant check
-        if(pos->enPassant >= 0 && pos->enPassant == startSq-7 && startSq % 8 < 7)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq-7,Pawn | White,state,1,mvScore[8*Pawn|Pawn]));
-        if(pos->enPassant >= 0 && pos->enPassant == startSq-9 && startSq % 8 > 0)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq-9,Pawn | White,state,1,mvScore[8*Pawn|Pawn]));
-    }
+    genPawnCapturesBlack(pos, state);
 }
 
 static void genKnightMoves(Position* pos,int sq, int colorIndex, int state){
@@ -262,79 +261,6 @@ void generatePLMoves(Position* pos){
         int sq = __builtin_ctzll(bb);
         bb &= bb-1;
         genKingMoves(pos,sq,colorIndex,state);
-    }
-}
-
-static void genPawnCapturesWhite(Position* pos, int state){
-    uint64_t bbPawns = pos->pieces[WHITE_INDEX][Pawn];
-    while(bbPawns){
-        int startSq = __builtin_ctzll(bbPawns);
-        bbPawns &= bbPawns - 1;
-        uint64_t attacks = pawnAttacks[WHITE_INDEX][startSq] & pos->byColor[BLACK_INDEX];
-        if(((attacks >> (startSq+7)) & 1ULL) == 1ULL){
-            if(startSq > 47){
-                addMove(pos,make(startSq,startSq+7,Queen| White, pos->board[startSq+7],state,0,mvScore[8*pos->board[startSq+7]|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Rook| White,  pos->board[startSq+7],state,0,mvScore[8*pos->board[startSq+7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Knight| White,pos->board[startSq+7],state,0,mvScore[8*pos->board[startSq+7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+7,Bishop| White,pos->board[startSq+7],state,0,mvScore[8*pos->board[startSq+7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq+7,pos->board[startSq+7],state,mvScore[8*pos->board[startSq+7]|Pawn]));
-            }
-        }
-        if(startSq < 55 && (((attacks >> (startSq + 9)) & 1ULL) == 1ULL)){
-            if(startSq > 47){
-                addMove(pos,make(startSq,startSq+9,Queen| White, pos->board[startSq+9],state,0,mvScore[8*pos->board[startSq+9]|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Rook| White,  pos->board[startSq+9],state,0,mvScore[8*pos->board[startSq+9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Knight| White,pos->board[startSq+9],state,0,mvScore[8*pos->board[startSq+9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq+9,Bishop| White,pos->board[startSq+9],state,0,mvScore[8*pos->board[startSq+9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq+9,pos->board[startSq+9],state,mvScore[8*pos->board[startSq+9]|Pawn]));
-            }
-        }
-
-        if(pos->enPassant >= 0 && pos->enPassant == startSq+7 && startSq%8 > 0)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq+7,Pawn | Black,state,1,mvScore[8*Pawn|Pawn]));
-        if(pos->enPassant >= 0 && pos->enPassant == startSq+9 && startSq%8 < 7)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq+9,Pawn | Black,state,1,mvScore[8*Pawn|Pawn]));
-    }
-}
-
-static void genPawnCapturesBlack(Position* pos, int state){
-    uint64_t bbPawns = pos->pieces[BLACK_INDEX][Pawn];
-    while(bbPawns){
-        int startSq = __builtin_ctzll(bbPawns);
-        bbPawns &= bbPawns - 1;
-        uint64_t attacks = pawnAttacks[BLACK_INDEX][startSq] & pos->byColor[WHITE_INDEX];
-        if(((attacks >> (startSq-7)) & 1ULL) == 1ULL){
-            if(startSq < 16){
-                addMove(pos,make(startSq,startSq-7,Queen| Black, pos->board[startSq-7],state,0,mvScore[8*pos->board[startSq-7]|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Rook| Black,  pos->board[startSq-7],state,0,mvScore[8*pos->board[startSq-7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Knight| Black,pos->board[startSq-7],state,0,mvScore[8*pos->board[startSq-7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-7,Bishop| Black,pos->board[startSq-7],state,0,mvScore[8*pos->board[startSq-7]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq-7,pos->board[startSq-7],state,mvScore[8*pos->board[startSq-7]|Pawn]));
-            }
-        }
-        if(startSq > 8 && (((attacks >> (startSq - 9)) & 1ULL) == 1ULL)){
-            if(startSq < 16){
-                addMove(pos,make(startSq,startSq-9,Queen| Black, pos->board[startSq-9],state,0,mvScore[8*pos->board[startSq-9]|Pawn] + ((uint64_t) PROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Rook| Black,  pos->board[startSq-9],state,0,mvScore[8*pos->board[startSq-9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Knight| Black,pos->board[startSq-9],state,0,mvScore[8*pos->board[startSq-9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-                addMove(pos,make(startSq,startSq-9,Bishop| Black,pos->board[startSq-9],state,0,mvScore[8*pos->board[startSq-9]|Pawn] + ((uint64_t) UNDERPROMOTION_BONUS << 41)));
-
-            } else {
-                addMove(pos,makeOrdinaryMove(startSq,startSq-9,pos->board[startSq-9],state,mvScore[8*pos->board[startSq-9]|Pawn]));
-            }
-        }
-
-        //Now en passant check
-        if(pos->enPassant >= 0 && pos->enPassant == startSq-7 && startSq % 8 < 7)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq-7,Pawn | White,state,1,mvScore[8*Pawn|Pawn]));
-        if(pos->enPassant >= 0 && pos->enPassant == startSq-9 && startSq % 8 > 0)
-            addMove(pos,makeMoveWithoutPromotion(startSq,startSq-9,Pawn | White,state,1,mvScore[8*Pawn|Pawn]));
     }
 }
 
@@ -611,6 +537,24 @@ static bool pseudoLegalToLegal(Position* pos,uint64_t m){
     return !res;
 }
 
+bool hasLegalMove(Position* pos) {
+    int base = 256 * pos->currentDepth;
+    pos->moves[base] = 0;
+    if (pos->whiteToMove) genPawnMovesWhite(pos, gameState(pos));
+    else genPawnMovesBlack(pos, gameState(pos));
+    int pawnMoves = (int)pos->moves[base];
+    for (int i = 1; i <= pawnMoves; i++) {
+        if (pseudoLegalToLegal(pos, pos->moves[base + i])) return true;
+    }
+
+    generatePLMoves(pos);
+    int total = (int)pos->moves[base];
+    for (int i = pawnMoves + 1; i <= total; i++) {
+        if (pseudoLegalToLegal(pos, pos->moves[base + i])) return true;
+    }
+    return false;
+}
+
 void generateMoves(Position* pos){
     generatePLMoves(pos);
     int legalMoveCount = 0;
@@ -623,6 +567,70 @@ void generateMoves(Position* pos){
         }
     }
     pos->moves[256 * pos->currentDepth] = legalMoveCount;
+}
+
+static bool repetitionClaimPossible(const Position* pos, int first) {
+    uint64_t seenLow = 0, seenHigh = 0;
+    for (int i = pos->historyPly - 3; i >= first; i -= 2) {
+        uint64_t hash = pos->hashHistory[i];
+        uint64_t low = 1ULL << (hash & 63);
+        uint64_t high = 1ULL << (hash >> 58);
+        if ((seenLow & low) && (seenHigh & high)) return true;
+        seenLow |= low;
+        seenHigh |= high;
+    }
+    return false;
+}
+
+static bool hasDrawClaimByMove(Position* pos, bool legalMovesReady) {
+    int first = pos->historyPly - pos->halfMove;
+    if (first < pos->repetitionStart) first = pos->repetitionStart;
+    bool checkFifty = pos->halfMove == 99;
+    bool checkRepetition = pos->historyPly - first >= 7 && repetitionClaimPossible(pos, first);
+    if (!checkFifty && !checkRepetition) return false;
+
+    if (!legalMovesReady) generatePLMoves(pos);
+    int base = 256 * pos->currentDepth;
+    int count = (int)pos->moves[base];
+    for (int i = 1; i <= count; i++) {
+        uint64_t m = pos->moves[base + i];
+        int piece = pos->board[prev(m)];
+        if (isPawn(piece) || !isVacant(captured(m))) continue;
+        if (checkRepetition) {
+            uint64_t key = newHash(pos, m, piece);
+            int matches = 0;
+            for (int j = pos->historyPly - 3; j >= first; j -= 2) {
+                if (pos->hashHistory[j] == key && ++matches == 2) {
+                    if (legalMovesReady || pseudoLegalToLegal(pos, m)) return true;
+                    break;
+                }
+            }
+        }
+        if (checkFifty && (legalMovesReady || pseudoLegalToLegal(pos, m))) {
+            move(pos, m);
+            pos->currentDepth++;
+            bool eligible = hasLegalMove(pos);
+            pos->currentDepth--;
+            unmove(pos, m);
+            if (eligible) return true;
+        }
+    }
+    return false;
+}
+
+bool canClaimDrawByMove(Position* pos) {
+    return hasDrawClaimByMove(pos, false);
+}
+
+PositionOutcome adjudicatePosition(Position* pos) {
+    generateMoves(pos);
+    if (!pos->moves[256 * pos->currentDepth]) {
+        if (!isInCheck(pos)) return POSITION_DRAW;
+        return pos->whiteToMove ? POSITION_BLACK_WINS : POSITION_WHITE_WINS;
+    }
+    if (hasInsufficientMaterial(pos) || pos->halfMove >= 100 || isThreefoldRepetition(pos) ||
+        hasDrawClaimByMove(pos, true)) return POSITION_DRAW;
+    return POSITION_ONGOING;
 }
 
 void generateCaptures(Position* pos){
@@ -678,6 +686,7 @@ void move(Position* pos,uint64_t m){
     int pieceIndex = uncolor(p);
     int pieceColor = colorIndex(p);
 
+    nnuePushMove(pos, m, p);
     applyMoveEvaluation(pos,m);
 
     pos->hashHistory[pos->historyPly] = pos->currentHash;
@@ -795,6 +804,7 @@ void move(Position* pos,uint64_t m){
     pos->whiteToMove = !pos->whiteToMove;
 
     incrAggregateBitboards(pos,m,p,pieceColor,boolIsEnPassant);
+    if (pos->enPassant >= 0) pos->currentHash ^= enPassantHash(pos);
 }
 
 void unmove(Position* pos,uint64_t m){
@@ -803,6 +813,7 @@ void unmove(Position* pos,uint64_t m){
     int p = pos->board[next(m)];
     bool boolIsEnPassant = isEnPassant(m);
 
+    nnuePopMove(pos);
     undoMoveEvaluation(pos,m);
 
     pos->historyPly--;

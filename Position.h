@@ -59,6 +59,20 @@ void initOpeningBook(const char* filename);
 void printBitboard(uint64_t bb);
 void printBoard(Position* pos);
 Position* allocateMemory();
+
+static inline char* nextFenField(char** cursor) {
+    const char* whitespace = " \t\r\n\v\f";
+    char* field = *cursor + strspn(*cursor, whitespace);
+    if (!*field) return NULL;
+    char* end = field + strcspn(field, whitespace);
+    *cursor = end;
+    if (*end) {
+        *end = '\0';
+        *cursor = end + 1;
+    }
+    return field;
+}
+
 void initBoard(Position* pos, char* fen);
 void freePosition(Position* pos);
 void freeGlobalData();
@@ -68,6 +82,8 @@ void printMove(uint64_t m);
 void boardToFen(Position* pos,char* w);
 
 bool isRepetition(Position* pos);
+bool isThreefoldRepetition(const Position* pos);
+bool hasInsufficientMaterial(const Position* pos);
 uint64_t rand64();
 
 #endif

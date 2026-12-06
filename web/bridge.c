@@ -14,7 +14,7 @@ EMSCRIPTEN_KEEPALIVE int cb_init(void) {
 EMSCRIPTEN_KEEPALIVE int cb_load(const char* fen) {
     if (!game.position && !cb_init()) return 0;
     if (!loadGame(&game, fen)) return 0;
-    if (tt17) clearTableSize(tt17, TT_SIZE_THREADED);
+    resetSearchTables17();
     return 1;
 }
 
@@ -30,13 +30,10 @@ EMSCRIPTEN_KEEPALIVE const char* cb_state(void) {
     if (!game.position) return "{}";
     Position* pos = game.position;
     char fen[128]; boardToFen(pos, fen);
-    int result = !game.legalCount ? (isInCheck(pos) ? 1 : 2) :
-        pos->halfMove >= 100 ? 3 : isRepetition(pos) ? 4 :
-        game.historyCursor >= UI_MAX_HISTORY ? 5 : 0;
     int used = snprintf(output, sizeof(output),
         "{\"fen\":\"%s\",\"whiteToMove\":%s,\"staticScore\":%d,\"result\":%d,"
         "\"check\":%s,\"cursor\":%d,\"historyCount\":%d,\"legal\":[",
-        fen, pos->whiteToMove ? "true" : "false", game.whiteScore, result,
+        fen, pos->whiteToMove ? "true" : "false", game.whiteScore, game.result,
         isInCheck(pos) ? "true" : "false", game.historyCursor, game.historyCount);
     for (int i = 0; i < game.legalCount; i++) {
         uint64_t m = game.legalMoves[i];
@@ -49,8 +46,7 @@ EMSCRIPTEN_KEEPALIVE const char* cb_state(void) {
 }
 
 EMSCRIPTEN_KEEPALIVE const char* cb_search(int timeLeftMs, int incrementMs) {
-    if (!game.position || !game.legalCount || game.position->halfMove >= 100 ||
-        isRepetition(game.position) || timeLeftMs <= 0) return "{\"move\":null}";
+    if (!game.position || game.result != GAME_PLAYING || timeLeftMs <= 0) return "{\"move\":null}";
     if (!tt17) tt17 = calloc(TT_SIZE_THREADED, sizeof(TTEntry));
     Position* snapshot = malloc(sizeof(Position));
     if (!tt17 || !snapshot) { free(snapshot); return "{\"error\":\"Search allocation failed\"}"; }
@@ -62,12 +58,12 @@ EMSCRIPTEN_KEEPALIVE const char* cb_search(int timeLeftMs, int incrementMs) {
                                         (uint64_t)(incrementMs > 0 ? incrementMs : 0));
     int used = snprintf(output, sizeof(output),
         "{\"move\":{\"from\":%d,\"to\":%d,\"promotion\":%d},"
-        "\"score\":%d,\"depth\":%d,\"nodes\":%d,\"elapsed\":%llu,\"pv\":[",
+        "\"score\":%d,\"depth\":%d,\"nodes\":%llu,\"elapsed\":%llu,\"pv\":[",
         prev(best), next(best), !best || isVacant(promotion(best)) ? 0 : uncolor(promotion(best)),
         white ? webSearchScore17 : -webSearchScore17, webSearchDepth17,
-        snapshot->nodeCount, (unsigned long long)(get_real_time_ms() - start));
-    for (int i = 0; i < thread_pvLength17[0] && i < MAX_DEPTH && webSearchDepth17 > 0; i++) {
-        uint64_t m = thread_pvTable17[i];
+        (unsigned long long)snapshot->nodeCount, (unsigned long long)(get_real_time_ms() - start));
+    for (int i = 0; i < webSearchPVLength17; i++) {
+        uint64_t m = webSearchPV17[i];
         char from[3], to[3], suffix[2] = {0};
         squareToString(from, prev(m)); squareToString(to, next(m));
         if (!isVacant(promotion(m))) suffix[0] = "  nbrqk"[uncolor(promotion(m))];

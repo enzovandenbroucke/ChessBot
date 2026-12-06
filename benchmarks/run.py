@@ -59,9 +59,9 @@ def positions(path):
 
 
 class Adapter:
-    def __init__(self, version, binaries, book=None):
-        self.name = f'v{version}'
-        path = binaries / f'{self.name}.exe'
+    def __init__(self, version, binaries, book=None, *, executable=None):
+        self.name = f'v{version}' if executable is None else str(version)
+        path = binaries / f'{self.name}.exe' if executable is None else executable
         self.process = subprocess.Popen([str(path)], cwd=ROOT, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, bufsize=1,
@@ -115,8 +115,9 @@ class Adapter:
 
     def search(self, board, mode, budget, increment=0):
         self.position(board)
+        timeout = 120 if mode == 'nodes' else budget/1000 + 10
         return self.command(f'search {mode} {max(1, int(budget))} {increment}',
-                            timeout=budget/1000 + 10)
+                            timeout=timeout)
 
     def close(self):
         if self.process.poll() is None:
@@ -132,7 +133,7 @@ class Adapter:
 
 
 def game(a, b, fen, sf, sf_elo, args, game_id, outputs):
-    """Independent referee. Search wall time is charged; setup/IPC is excluded."""
+    """Independent referee. ChessBot clocks charge the measured native search."""
     board = chess.Board(fen)
     clocks = {chess.WHITE: float(args.base_ms), chess.BLACK: float(args.base_ms)}
     engines = {chess.WHITE: a, chess.BLACK: b}
@@ -142,11 +143,15 @@ def game(a, b, fen, sf, sf_elo, args, game_id, outputs):
                        Date=datetime.date.today().strftime('%Y.%m.%d'),
                        TimeControl=f'{args.base_ms/1000}+{args.increment_ms/1000}',
                        StockfishElo=str(sf_elo) if sf_elo else '-')
+    if args.match_mode == 'fixed':
+        pgn.headers['TimeControl'] = '-'
+        pgn.headers['MoveTimeMs'] = str(args.move_ms)
     winner = None
     reason = 'ply limit (unfinished)'
     finished = False
     book_moves = Counter()
     book = getattr(args, 'book', None)
+    adapter_paths = getattr(args, 'adapter_paths', {})
     seed_text = f"{getattr(args, 'seed', 1)}:{game_id.rsplit(':', 1)[0]}"
     book_seed = int.from_bytes(hashlib.sha256(seed_text.encode()).digest()[:4], 'little')
     pgn.headers['OpeningBook'] = Path(book).name if book else 'none'
@@ -155,7 +160,7 @@ def game(a, b, fen, sf, sf_elo, args, game_id, outputs):
         clients = {}
         for engine in (a, b):
             if engine != 'Stockfish' and engine not in clients:
-                client = Adapter(engine, args.binaries, book)
+                client = Adapter(engine, args.binaries, book, executable=adapter_paths.get(engine))
                 stack.callback(client.close)
                 client.reset(book_seed if book else None)
                 clients[engine] = client
@@ -222,24 +227,71 @@ def game(a, b, fen, sf, sf_elo, args, game_id, outputs):
         return score_white, reason
 
 
-def match(version, opponent, fens, sf, elo, args, outputs, label):
-    pairs = []
+def match(version, opponent, fens, sf, elo, args, outputs, label, *, capture_pairs=False,
+          jobs=1, stockfish_workers=()):
+    pairs = [None] * len(fens)
     terminations = Counter()
     book_before = outputs.get('book_counts', {}).get(str(version), 0)
-    for index, fen in enumerate(fens):
+
+    def play_pair(index, fen, reference, destination):
         pair = []
+        reasons = Counter()
         for swap in (False, True):
             white, black = (opponent, version) if swap else (version, opponent)
-            result, reason = game(white, black, fen, sf, elo, args, f'{label}:{index}:{int(swap)}', outputs)
-            terminations[reason.split(':',1)[0]] += 1
+            result, reason = game(white, black, fen, reference, elo, args, f'{label}:{index}:{int(swap)}', destination)
+            reasons[reason.split(':', 1)[0]] += 1
             pair.append(None if result is None else 1-result if swap else result)
-        pairs.append(pair)
-        print(f'{label}: {index+1}/{len(fens)} color pairs', flush=True)
+        return pair, reasons
+
+    if jobs == 1:
+        for index, fen in enumerate(fens):
+            pairs[index], reasons = play_pair(index, fen, sf, outputs)
+            terminations.update(reasons)
+            print(f'{label}: {index+1}/{len(fens)} color pairs', flush=True)
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from io import StringIO
+
+        references = queue.SimpleQueue()
+        if sf is not None:
+            if len(stockfish_workers) != jobs:
+                raise ValueError('Parallel Stockfish matches need one engine process per worker')
+            for worker in stockfish_workers:
+                references.put(worker)
+
+        def isolated_pair(index, fen):
+            buffers = {key: StringIO() for key in ('games', 'searches', 'pgn')}
+            buffers['book_counts'] = Counter()
+            reference = references.get() if sf is not None else None
+            try:
+                pair, reasons = play_pair(index, fen, reference, buffers)
+                return index, pair, reasons, buffers
+            finally:
+                if reference is not None:
+                    references.put(reference)
+
+        executor = ThreadPoolExecutor(max_workers=jobs)
+        try:
+            futures = [executor.submit(isolated_pair, i, fen) for i, fen in enumerate(fens)]
+            for complete, future in enumerate(as_completed(futures), 1):
+                index, pair, reasons, buffers = future.result()
+                pairs[index] = pair
+                terminations.update(reasons)
+                for key in ('games', 'searches', 'pgn'):
+                    outputs[key].write(buffers[key].getvalue())
+                    outputs[key].flush()
+                if 'book_counts' in outputs:
+                    outputs['book_counts'].update(buffers['book_counts'])
+                print(f'{label}: {complete}/{len(fens)} color pairs', flush=True)
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
     summary = summarize_pairs(pairs, args.seed)
     summary['terminations'] = dict(terminations)
     summary['reference_elo'] = elo
     summary['book_moves'] = outputs.get('book_counts', {}).get(str(version), 0) - book_before
     summary['calibrated_elo_estimate'] = elo+summary['elo'] if elo and summary['elo'] is not None else None
+    if capture_pairs:
+        summary['pair_scores'] = pairs
     return summary
 
 
@@ -398,7 +450,10 @@ def main():
             option = sf.options['UCI_Elo']
             if not option.min <= args.sf_elo <= option.max:
                 raise ValueError(f'Stockfish Elo must be in [{option.min}, {option.max}]')
-            sf.configure({'Threads':1,'Hash':args.sf_hash_mb,'UCI_LimitStrength':True})
+            sf_options = {'Threads':1,'Hash':args.sf_hash_mb,'UCI_LimitStrength':True}
+            if 'Move Overhead' in sf.options:
+                sf_options['Move Overhead'] = 50
+            sf.configure(sf_options)
             metadata.update(stockfish_id=sf.id, stockfish_sha256=digest(args.stockfish),
                             stockfish_elo_range=[option.min,option.max], openings_sha256=digest(args.openings),
                             final_fens=final_fens, pilot_fens=pilot_fens)

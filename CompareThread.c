@@ -47,12 +47,25 @@ typedef struct {
 __thread TTEntry* tt17 = NULL;
 __thread TTEntry* tt15 = NULL;
 
+static bool playMatchMove(Position* pos, uint64_t proposed) {
+    if (!proposed) return false;
+    generateMoves(pos);
+    for (int i = 1; i <= (int)pos->moves[0]; i++) {
+        uint64_t legal = pos->moves[i];
+        if (toSmallMove(legal) != toSmallMove(proposed)) continue;
+        move(pos, legal);
+        return true;
+    }
+    return false;
+}
+
 int botAgainstBot(Position* pos, Bot w, Bot b, uint64_t baseTimeMs, uint64_t incMs) {
     uint64_t wTime = baseTimeMs;
     uint64_t bTime = baseTimeMs;
 
     while (true) {
-        if (pos->halfMove >= 100 || isRepetition(pos)) return 0;
+        PositionOutcome outcome = adjudicatePosition(pos);
+        if (outcome != POSITION_ONGOING) return outcome;
 
         uint64_t m = 0;
         uint64_t t0 = get_real_time_ms();
@@ -61,23 +74,17 @@ int botAgainstBot(Position* pos, Bot w, Bot b, uint64_t baseTimeMs, uint64_t inc
             m = w.play(pos, wTime, incMs);
             uint64_t elapsed = get_real_time_ms() - t0;
 
-            if (elapsed > wTime) return -1; // White loses on time.
+            if (elapsed >= wTime) return -1; // White loses on time.
             wTime = wTime - elapsed + incMs;
         } else {
             m = b.play(pos, bTime, incMs);
             uint64_t elapsed = get_real_time_ms() - t0;
 
-            if (elapsed > bTime) return 1;  // Black loses on time.
+            if (elapsed >= bTime) return 1;  // Black loses on time.
             bTime = bTime - elapsed + incMs;
         }
 
-        if (m == 0) {
-            if (pos->whiteToMove && isAttacked(pos, pos->KSquare, true)) return -1;
-            if (!pos->whiteToMove && isAttacked(pos, pos->kSquare, false)) return 1;
-            return 0;
-        }
-
-        move(pos, m);
+        if (!playMatchMove(pos, m)) return pos->whiteToMove ? -1 : 1;
     }
 }
 
@@ -87,7 +94,8 @@ int matchAgainstStaticStockfish(Position* pos, Bot bot, int targetElo, bool botI
     uint64_t bTime = baseTimeMs;
 
     while (true) {
-        if (pos->halfMove >= 100 || isRepetition(pos)) return 0;
+        PositionOutcome outcome = adjudicatePosition(pos);
+        if (outcome != POSITION_ONGOING) return botIsWhite ? outcome : -outcome;
 
         uint64_t m = 0;
         uint64_t t0 = get_real_time_ms();
@@ -102,20 +110,14 @@ int matchAgainstStaticStockfish(Position* pos, Bot bot, int targetElo, bool botI
 
         uint64_t elapsed = get_real_time_ms() - t0;
 
-        if (elapsed > *activeClock) {
+        if (elapsed >= *activeClock) {
             if (pos->whiteToMove) return botIsWhite ? -1 : 1;
             else                  return botIsWhite ? 1 : -1;
         }
 
         *activeClock = *activeClock - elapsed + incMs;
 
-        if (m == 0) {
-            if (pos->whiteToMove && isAttacked(pos, pos->KSquare, true)) return botIsWhite ? -1 : 1;
-            if (!pos->whiteToMove && isAttacked(pos, pos->kSquare, false)) return botIsWhite ? 1 : -1;
-            return 0;
-        }
-
-        move(pos, m);
+        if (!playMatchMove(pos, m)) return isBotTurn ? -1 : 1;
     }
 }
 
@@ -125,7 +127,8 @@ int matchAgainstStockfish(Position* pos, Bot bot, int targetElo, bool botIsWhite
     uint64_t bTime = baseTimeMs;
 
     while (true) {
-        if (pos->halfMove >= 100 || isRepetition(pos)) return 0;
+        PositionOutcome outcome = adjudicatePosition(pos);
+        if (outcome != POSITION_ONGOING) return botIsWhite ? outcome : -outcome;
 
         uint64_t m = 0;
         uint64_t t0 = get_real_time_ms();
@@ -140,20 +143,14 @@ int matchAgainstStockfish(Position* pos, Bot bot, int targetElo, bool botIsWhite
 
         uint64_t elapsed = get_real_time_ms() - t0;
 
-        if (elapsed > *activeClock) {
+        if (elapsed >= *activeClock) {
             if (pos->whiteToMove) return botIsWhite ? -1 : 1;
             else                  return botIsWhite ? 1 : -1;
         }
 
         *activeClock = *activeClock - elapsed + incMs;
 
-        if (m == 0) {
-            if (pos->whiteToMove && isAttacked(pos, pos->KSquare, true)) return botIsWhite ? -1 : 1;
-            if (!pos->whiteToMove && isAttacked(pos, pos->kSquare, false)) return botIsWhite ? 1 : -1;
-            return 0;
-        }
-
-        move(pos, m);
+        if (!playMatchMove(pos, m)) return isBotTurn ? -1 : 1;
     }
 }
 
@@ -401,35 +398,26 @@ void* tournamentWorker(void* arg) {
         inBook17 = true;
         inBook15 = true;
         int result = 0;
+        uint64_t remaining[2] = {ctx->baseTimeMs, ctx->baseTimeMs};
 
         while (true) {
-            generateMoves(pos);
-
-            if (pos->moves[pos->currentDepth * 256] == 0) {
-                if (isInCheck(pos)) result = pos->whiteToMove ? -1 : 1;
-                else result = 0;
+            PositionOutcome outcome = adjudicatePosition(pos);
+            if (outcome != POSITION_ONGOING) {
+                result = outcome;
                 break;
             }
 
-            if (pos->halfMove >= 100 || isRepetition(pos)) {
-                result = 0;
+            int side = pos->whiteToMove ? WHITE_INDEX : BLACK_INDEX;
+            Bot* bot = pos->whiteToMove ? whiteBot : blackBot;
+            uint64_t start = get_real_time_ms();
+            uint64_t m = bot->play(pos, remaining[side], ctx->incMs);
+            uint64_t elapsed = get_real_time_ms() - start;
+            if (elapsed >= remaining[side] || !playMatchMove(pos, m)) {
+                result = side == WHITE_INDEX ? -1 : 1;
                 break;
             }
 
-            uint64_t m = 0;
-            if (pos->whiteToMove) {
-                m = whiteBot->play(pos, ctx->baseTimeMs,ctx->incMs);
-            } else {
-                m = blackBot->play(pos, ctx->baseTimeMs,ctx->incMs);
-            }
-
-            // Handle a missing engine move.
-            if (m == 0) {
-                result = pos->whiteToMove ? -1 : 1;
-                break;
-            }
-
-            move(pos, m);
+            remaining[side] = remaining[side] - elapsed + ctx->incMs;
         }
 
         // Update shared results under the mutex.
@@ -545,7 +533,7 @@ void runTournamentMultiThread(Bot* botA, Bot* botB, int numGames, int numThreads
 
     double eloDiff = 400.0 * log10(S / (1.0 - S));
 
-    int sumSq = ctx.winsA + 0.25 * ctx.draws;
+    double sumSq = ctx.winsA + 0.25 * ctx.draws;
     double varianceScore = (sumSq - gameCount * S * S) / (gameCount - 1);
     double sigmaScore = sqrt(varianceScore);
     double standardErrorMean = sigmaScore / sqrt(gameCount);
@@ -601,18 +589,9 @@ void* calibrationWorker(void* arg) {
 
         int result = 0;
         while (true) {
-            if (pos->halfMove >= 100 || isRepetition(pos)) {
-                result = 0;
-                break;
-            }
-
-            // Check for mate/stalemate
-            generateMoves(pos);
-            if (pos->moves[pos->currentDepth * 256] == 0) {
-                if (isInCheck(pos)) result = pos->whiteToMove ? -1 : 1;
-                else result = 0;
-                // Flip result to bot's perspective
-                if (!botIsWhite) result = -result;
+            PositionOutcome outcome = adjudicatePosition(pos);
+            if (outcome != POSITION_ONGOING) {
+                result = botIsWhite ? outcome : -outcome;
                 break;
             }
 
@@ -633,28 +612,18 @@ void* calibrationWorker(void* arg) {
                 pthread_mutex_unlock(&ctx->sfLock);
             }
 
-            if (elapsed > *activeClock) {
+            if (elapsed >= *activeClock) {
                 result = isBotTurn ? -1 : 1;
                 break;
             }
             *activeClock = *activeClock - elapsed + ctx->incMs;
 
-            if (m == 0) {
-                if (pos->whiteToMove == botIsWhite) {
-                    printf("BOT returned 0 at ply %d\n", pos->historyPly);
-                } else {
-                    printf("STOCKFISH returned 0 at ply %d\n", pos->historyPly);
-              }
-
-                if (pos->whiteToMove && isAttacked(pos, pos->KSquare, true))
-                    result = botIsWhite ? -1 : 1;
-                else if (!pos->whiteToMove && isAttacked(pos, pos->kSquare, false))
-                    result = botIsWhite ? 1 : -1;
-                else result = 0;
-
+            if (!playMatchMove(pos, m)) {
+                printf("%s returned no legal move at ply %d\n",
+                       isBotTurn ? "ChessBot" : "Stockfish", pos->historyPly);
+                result = isBotTurn ? -1 : 1;
                 break;
             }
-            move(pos, m);
         }
 
         // Update shared counters

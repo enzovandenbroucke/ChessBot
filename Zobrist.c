@@ -1,4 +1,4 @@
-#include "Zobrist.h"
+#include "Board.h"
 
 /*
 zobristRandom is a size 781 array of random long ints divided into 4 categories :
@@ -7,6 +7,28 @@ zobristRandom is a size 781 array of random long ints divided into 4 categories 
     four for castling rights in the order K,Q,k,q
     eight for the file of the enPassant square (if any)
 */
+uint64_t enPassantHash(const Position* pos) {
+    int target = pos->enPassant;
+    if (target < 0 || target >= 64 || target / 8 != (pos->whiteToMove ? 5 : 2)) return 0;
+
+    int side = pos->whiteToMove ? WHITE_INDEX : BLACK_INDEX;
+    int victim = target + (pos->whiteToMove ? -8 : 8);
+    if (!isVacant(pos->board[target]) ||
+        pos->board[victim] != (Pawn | (pos->whiteToMove ? Black : White))) return 0;
+
+    uint64_t attackers = pawnAttacks[side ^ 1][target] & pos->pieces[side][Pawn];
+    int king = pos->whiteToMove ? pos->KSquare : pos->kSquare;
+    while (attackers) {
+        uint64_t pawn = attackers & -attackers;
+        attackers ^= pawn;
+        uint64_t occupied = (pos->occupied & ~(pawn | (1ULL << victim))) | (1ULL << target);
+        if (!isAttackedWithOccupancy(pos, king, pos->whiteToMove, occupied, ~(1ULL << victim))) {
+            return zobristRandom[12 * 64 + 5 + target % 8];
+        }
+    }
+    return 0;
+}
+
 uint64_t computeHash(Position *pos){
     uint64_t h = 0;
     for(int sq = 0; sq < 64; sq++){
@@ -23,21 +45,7 @@ uint64_t computeHash(Position *pos){
     if(pos->kCastle) h ^= zobristRandom[12*64+3];
     if(pos->qCastle) h ^= zobristRandom[12*64+4];
 
-    if(pos->enPassant != -1) {
-        int sq = pos->enPassant;
-        int epRank = sq / 8;
-        int pawnSq = (epRank == 2) ? sq + 8 : sq - 8;
-        int col2 = pawnSq % 8;
-        int attackerColor = (epRank == 2) ? Black : White;
-        int expectedPawn = Pawn | attackerColor;
-
-        if( (col2 > 0 && pos->board[pawnSq - 1] == expectedPawn) ||
-            (col2 < 7 && pos->board[pawnSq + 1] == expectedPawn) ) {
-            h ^= zobristRandom[12*64 + 5 + col2];
-        }
-    }
-
-    return h;
+    return h ^ enPassantHash(pos);
 }
 
 uint64_t newHash(Position* pos, uint64_t m, int p){
@@ -111,27 +119,5 @@ uint64_t newHash(Position* pos, uint64_t m, int p){
     if ((prev(m) == 7 || next(m) == 7) && pos->KCastle){
         h ^= zobristRandom[12*64+1];
     }
-    int col = prev(m)%8;
-    if(isPawn(p) &&  (next(m)-prev(m) == 16 || next(m)-prev(m) == -16) &&
-        ((col > 0 && pos->board[next(m)-1] == invertColor(p)) || (col < 7 && pos->board[next(m)+1] == invertColor(p))) ){
-        h ^= zobristRandom[12*64+5+(col)]; // add new en Passant if any enPassant is possible
-    }
-
-    int sq = pos->enPassant;
-    if(sq != -1) { // We remove the en Passant only if it was there before, that is, if it was possible before
-        int epRank = sq / 8;
-
-        int pawnSq = (epRank == 2) ? sq + 8 : sq - 8;
-        int col2 = pawnSq % 8;
-
-        int attackerColor = (epRank == 2) ? Black : White;
-        int expectedPawn = Pawn | attackerColor;
-
-        if( (col2 > 0 && pos->board[pawnSq - 1] == expectedPawn) ||
-            (col2 < 7 && pos->board[pawnSq + 1] == expectedPawn) ) {
-            h ^= zobristRandom[12*64 + 5 + col2];
-        }
-    }
-
-    return h;
+    return pos->enPassant >= 0 ? h ^ enPassantHash(pos) : h;
 }

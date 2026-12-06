@@ -7,20 +7,26 @@
 #include "Types.h"
 #include "Zobrist.h"
 #include "Eval.h"
+#include "NNUE.h"
 #include "PolyglotZobrist.h"
 #include "TTable.h"
 #include "Position.h"
 
-static inline bool isAttacked(Position* pos,int square, bool whiteFlag){
+static inline bool isAttackedWithOccupancy(const Position* pos, int square, bool whiteFlag,
+                                           uint64_t occupied, uint64_t attackers){
     int friendlyColorIndex = (int)!whiteFlag;
     int oppositeColorIndex = (int)whiteFlag; //no branching optimization
     bool res = false;
-    res = res || ((pawnAttacks[friendlyColorIndex][square] & pos->pieces[oppositeColorIndex][Pawn]) != 0);
-    res = res || ((knightAttacks[square] & pos->pieces[oppositeColorIndex][Knight]) != 0);
-    res = res || ((kingAttacks[square] & pos->pieces[oppositeColorIndex][King]) != 0);
-    res = res || ((bishopAttacksFast(square, pos->occupied) & (pos->pieces[oppositeColorIndex][Bishop] | pos->pieces[oppositeColorIndex][Queen])) != 0);
-    res = res || ((rookAttacksFast(square, pos->occupied) & (pos->pieces[oppositeColorIndex][Rook] | pos->pieces[oppositeColorIndex][Queen])) != 0);
+    res = res || ((pawnAttacks[friendlyColorIndex][square] & pos->pieces[oppositeColorIndex][Pawn] & attackers) != 0);
+    res = res || ((knightAttacks[square] & pos->pieces[oppositeColorIndex][Knight] & attackers) != 0);
+    res = res || ((kingAttacks[square] & pos->pieces[oppositeColorIndex][King] & attackers) != 0);
+    res = res || ((bishopAttacksFast(square, occupied) & (pos->pieces[oppositeColorIndex][Bishop] | pos->pieces[oppositeColorIndex][Queen]) & attackers) != 0);
+    res = res || ((rookAttacksFast(square, occupied) & (pos->pieces[oppositeColorIndex][Rook] | pos->pieces[oppositeColorIndex][Queen]) & attackers) != 0);
     return res;
+}
+
+static inline bool isAttacked(Position* pos, int square, bool whiteFlag) {
+    return isAttackedWithOccupancy(pos, square, whiteFlag, pos->occupied, UINT64_MAX);
 }
 
 static inline bool isInCheck(Position* pos){
@@ -41,22 +47,13 @@ static inline bool canCapture(int p,bool whiteFlag){
 static inline void makeNullMove(Position* pos, NullMoveState* s) {
     s->prevEP = pos->enPassant;
     s->prevHash = pos->currentHash;
+    s->prevRepetitionStart = pos->repetitionStart;
+    pos->repetitionStart = pos->historyPly + 1;
+    if (pos->enPassant >= 0) pos->currentHash ^= enPassantHash(pos);
     pos->whiteToMove = !pos->whiteToMove;
     pos->currentDepth++;
     pos->enPassant = -1;
     pos->currentHash ^= zobristRandom[12 * 64];
-
-    if (s->prevEP != -1) {
-        int epRank = s->prevEP / 8;
-        int pawnSq = (epRank == 2) ? s->prevEP + 8 : s->prevEP - 8;
-        int col2 = pawnSq % 8;
-        int expectedPawn = Pawn | (epRank == 2 ? Black : White);
-
-        if ((col2 > 0 && pos->board[pawnSq - 1] == expectedPawn) ||
-            (col2 < 7 && pos->board[pawnSq + 1] == expectedPawn)) {
-            pos->currentHash ^= zobristRandom[12 * 64 + 5 + col2];
-        }
-    }
 }
 
 static inline void unmakeNullMove(Position* pos, const NullMoveState* s) {
@@ -64,6 +61,7 @@ static inline void unmakeNullMove(Position* pos, const NullMoveState* s) {
     pos->whiteToMove = !pos->whiteToMove;
     pos->enPassant = s->prevEP;
     pos->currentHash = s->prevHash;
+    pos->repetitionStart = s->prevRepetitionStart;
 }
 
 uint64_t rookAttacks(int square, uint64_t occupied);
@@ -71,6 +69,18 @@ uint64_t bishopAttacks(int square, uint64_t occupied);
 
 void generatePLMoves(Position *pos);
 void generateMoves(Position *pos);
+bool hasLegalMove(Position *pos);
+
+typedef enum {
+    POSITION_BLACK_WINS = -1,
+    POSITION_DRAW = 0,
+    POSITION_WHITE_WINS = 1,
+    POSITION_ONGOING = 2
+} PositionOutcome;
+
+/* Tournament policy: take every available draw claim, as in python-chess. */
+PositionOutcome adjudicatePosition(Position* pos);
+bool canClaimDrawByMove(Position* pos);
 
 void generatePLCaptures(Position *pos);
 void generateCaptures(Position *pos);

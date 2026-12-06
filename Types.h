@@ -39,6 +39,29 @@
 #define INF 300000
 #define MATE_THRESHOLD (INF - MAX_DEPTH)
 
+/* Modern (768 -> 512)x2 -> 1 SCReLU NNUE parameters (Bullet Chess768 compatible). */
+#define NNUE_INPUTS     768
+#define NNUE_HIDDEN     512
+#define NNUE_QA         255
+#define NNUE_QB         64
+#define NNUE_SCALE      400
+#define NNUE_STACK_SIZE (MAX_DEPTH + 8)
+
+typedef struct {
+    int16_t subW[2];
+    int16_t addW[2];
+    int16_t subB[2];
+    int16_t addB[2];
+    uint8_t numSub;
+    uint8_t numAdd;
+} NNUEDelta;
+
+typedef struct __attribute__((aligned(32))) {
+    int16_t acc[2][NNUE_HIDDEN]; /* [WHITE_INDEX / BLACK_INDEX][NNUE_HIDDEN] */
+    NNUEDelta delta;
+    bool computed;
+} NNUEAccumulator;
+
 // Cross-platform real-time measurement in milliseconds
 #if defined(__EMSCRIPTEN__)
     #include <emscripten/emscripten.h>
@@ -48,7 +71,15 @@
 #elif defined(_WIN32)
     #include <windows.h>
     static inline uint64_t get_real_time_ms() {
-        return GetTickCount64();
+        static LARGE_INTEGER freq = {0};
+        if (__builtin_expect(freq.QuadPart == 0, 0)) {
+            QueryPerformanceFrequency(&freq);
+        }
+        LARGE_INTEGER counter;
+        QueryPerformanceCounter(&counter);
+        uint64_t f = (uint64_t)freq.QuadPart;
+        uint64_t c = (uint64_t)counter.QuadPart;
+        return (c / f) * 1000ULL + ((c % f) * 1000ULL) / f;
     }
 #else
     #include <time.h>
@@ -95,10 +126,13 @@ struct Position {
     // --- HASH / SEARCH ---
     uint64_t currentHash;
     int historyPly, currentDepth;
+    int repetitionStart;
     uint64_t pawnKey;
 
     // --- EVAL ---
     int mgEval, egEval, phase;
+    int nnuePly;
+    NNUEAccumulator nnueStack[NNUE_STACK_SIZE];
 
     // --- GAME STATE ---
     int halfMove, fullMove, enPassant;
@@ -107,16 +141,20 @@ struct Position {
     bool KCastle, QCastle, kCastle, qCastle;
 
     // --- ENGINE STATE ---
-    bool inBook, stopSearch;
-    int nodeCount;
+    bool inBook, stopSearch, infiniteSearch, fixedTime;
+    uint64_t nodeCount, nodeLimit;
+    int maxSearchDepth, movesToGo;
+    uint64_t moveOverhead;
     uint64_t timeLimit, startTime;
     uint64_t targetTime, maxTime;
+    bool (*pollStop)(void);
 };
 
 typedef struct Position Position;
 
 typedef struct {
     int prevEP;
+    int prevRepetitionStart;
     uint64_t prevHash;
 } NullMoveState;
 

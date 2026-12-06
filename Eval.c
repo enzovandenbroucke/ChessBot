@@ -1,14 +1,11 @@
 #include "Eval.h"
+#include "NNUE.h"
 
 /* Evaluation implemented by the author, informed by CPW's PeSTO example.
  * See ACKNOWLEDGMENTS.md for source attribution.
  */
 
 #define PAWN_TT_SIZE 16384
-#define MG_ISOLATED_PENALTY 12
-#define EG_ISOLATED_PENALTY 18
-#define MG_DOUBLED_PENALTY  5
-#define EG_DOUBLED_PENALTY  8
 #define SAFETY_TABLE_MAX ((int)(sizeof(safetyTable) / sizeof(safetyTable[0])) - 1)
 
 static const int MOBILITY_MG[7] = { 0, 0, 2, 1, 1, 1, 0 };
@@ -225,6 +222,71 @@ static inline bool isDoubled(Position* pos, int sq, int color) {
     return __builtin_popcountll(pos->pieces[color][Pawn] & fileMask[file]) > 1;
 }
 
+#define EVAL_PARAMETERS(X) \
+    X(MG_ISOLATED, 12) \
+    X(EG_ISOLATED, 18) \
+    X(MG_DOUBLED, 5) \
+    X(EG_DOUBLED, 8) \
+    X(MG_PASSED_4, 18) \
+    X(MG_PASSED_5, 32) \
+    X(MG_PASSED_6, 50) \
+    X(EG_PASSED_4, 30) \
+    X(EG_PASSED_5, 50) \
+    X(EG_PASSED_6, 75) \
+    X(MG_ROOK_OPEN, 20) \
+    X(EG_ROOK_OPEN, 15) \
+    X(MG_ROOK_SEMIOPEN, 10) \
+    X(EG_ROOK_SEMIOPEN, 8) \
+    X(MG_ROOK_SEVENTH_ACTIVE, 35) \
+    X(EG_ROOK_SEVENTH_ACTIVE, 50) \
+    X(MG_ROOK_SEVENTH, 20) \
+    X(EG_ROOK_SEVENTH, 30) \
+    X(MG_BISHOP_PAIR, 30) \
+    X(EG_BISHOP_PAIR, 45) \
+    X(MG_SHIELD_MISSING, 25) \
+    X(MG_SHIELD_ONE_STEP, 10) \
+    X(MG_SHIELD_ADVANCED, 20)
+
+#define PARAM_ID(name, value) PARAM_##name,
+enum EvalParameter { EVAL_PARAMETERS(PARAM_ID) PARAM_COUNT };
+#undef PARAM_ID
+
+#define PARAM_VALUE(name, value) [PARAM_##name] = value,
+static const int evalWeights[PARAM_COUNT] = {
+#ifdef CHESSBOT_EVAL_SELECTED_VALUES
+    CHESSBOT_EVAL_SELECTED_VALUES
+#else
+    EVAL_PARAMETERS(PARAM_VALUE)
+#endif
+};
+#undef PARAM_VALUE
+
+#ifdef CHESSBOT_EVAL_TUNER
+static __thread int* evalTrace;
+#define PARAM_NAME(name, value) [PARAM_##name] = #name,
+static const char* const evalParameterNames[PARAM_COUNT] = { EVAL_PARAMETERS(PARAM_NAME) };
+#undef PARAM_NAME
+#endif
+
+static inline int evalWeight(enum EvalParameter parameter, int coefficient) {
+#ifdef CHESSBOT_EVAL_TUNER
+    if (evalTrace) evalTrace[parameter] += coefficient;
+#else
+    (void)coefficient;
+#endif
+    return evalWeights[parameter];
+}
+
+static inline void addPassedPawn(int rank, int sign, int* middle, int* endgame) {
+    if (rank >= 4 && rank <= 6) {
+        *middle += evalWeight(PARAM_MG_PASSED_4 + rank - 4, sign);
+        *endgame += evalWeight(PARAM_EG_PASSED_4 + rank - 4, sign);
+    } else {
+        *middle += mg_passed_bonus[rank];
+        *endgame += eg_passed_bonus[rank];
+    }
+}
+
 static void evaluatePawnStructure(Position* pos, int* mgScore, int* egScore) {
     int mgW = 0, egW = 0;
     int mgB = 0, egB = 0;
@@ -238,18 +300,17 @@ static void evaluatePawnStructure(Position* pos, int* mgScore, int* egScore) {
 
         // Passed pawn
         if (!(pos->pieces[BLACK_INDEX][Pawn] & passedPawnMask[WHITE_INDEX][sq])) {
-            mgW += mg_passed_bonus[rank];
-            egW += eg_passed_bonus[rank];
+            addPassedPawn(rank, 1, &mgW, &egW);
         }
         // Isolated pawn
         if (isIsolated(pos, sq, WHITE_INDEX)) {
-            mgW -= MG_ISOLATED_PENALTY;
-            egW -= EG_ISOLATED_PENALTY;
+            mgW -= evalWeight(PARAM_MG_ISOLATED, -1);
+            egW -= evalWeight(PARAM_EG_ISOLATED, -1);
         }
         // Doubled pawn
         if (isDoubled(pos, sq, WHITE_INDEX)) {
-            mgW -= MG_DOUBLED_PENALTY;
-            egW -= EG_DOUBLED_PENALTY;
+            mgW -= evalWeight(PARAM_MG_DOUBLED, -1);
+            egW -= evalWeight(PARAM_EG_DOUBLED, -1);
         }
     }
 
@@ -262,18 +323,17 @@ static void evaluatePawnStructure(Position* pos, int* mgScore, int* egScore) {
 
         // Passed pawn
         if (!(pos->pieces[WHITE_INDEX][Pawn] & passedPawnMask[BLACK_INDEX][sq])) {
-            mgB += mg_passed_bonus[rank];
-            egB += eg_passed_bonus[rank];
+            addPassedPawn(rank, -1, &mgB, &egB);
         }
         // Isolated pawn
         if (isIsolated(pos, sq, BLACK_INDEX)) {
-            mgB -= MG_ISOLATED_PENALTY;
-            egB -= EG_ISOLATED_PENALTY;
+            mgB -= evalWeight(PARAM_MG_ISOLATED, 1);
+            egB -= evalWeight(PARAM_EG_ISOLATED, 1);
         }
         // Doubled pawn
         if (isDoubled(pos, sq, BLACK_INDEX)) {
-            mgB -= MG_DOUBLED_PENALTY;
-            egB -= EG_DOUBLED_PENALTY;
+            mgB -= evalWeight(PARAM_MG_DOUBLED, 1);
+            egB -= evalWeight(PARAM_EG_DOUBLED, 1);
         }
     }
 
@@ -343,13 +403,13 @@ int eval(Position* pos) {
     return pos->whiteToMove ? res : -res;
 }
 
-void evaluateMobility(Position* pos, int* mgScore, int* egScore) {
+static inline void evaluateMobilityThrough(Position* pos, int lastPiece, int* mgScore, int* egScore) {
     int mgW = 0, egW = 0;
     int mgB = 0, egB = 0;
     uint64_t occ = pos->occupied;
 
     // --- White ---
-    for (int p = Knight; p <= Queen; p++) {
+    for (int p = Knight; p <= lastPiece; p++) {
         uint64_t bb = pos->pieces[WHITE_INDEX][p];
         while (bb) {
             int sq = __builtin_ctzll(bb);
@@ -370,7 +430,7 @@ void evaluateMobility(Position* pos, int* mgScore, int* egScore) {
     }
 
     // --- Black ---
-    for (int p = Knight; p <= Queen; p++) {
+    for (int p = Knight; p <= lastPiece; p++) {
         uint64_t bb = pos->pieces[BLACK_INDEX][p];
         while (bb) {
             int sq = __builtin_ctzll(bb);
@@ -394,55 +454,59 @@ void evaluateMobility(Position* pos, int* mgScore, int* egScore) {
     *egScore = egW - egB;
 }
 
+void evaluateMobility(Position* pos, int* mgScore, int* egScore) {
+    evaluateMobilityThrough(pos, Queen, mgScore, egScore);
+}
+
 static int evaluateKingSafety(Position* pos, int side) {
     int enemy = side ^ 1;
-
-    // Skip attacking pressure when the opponent has no queen
-    if (pos->pieces[enemy][Queen] == 0) return 0;
-
     int kSq = (side == WHITE_INDEX) ? pos->KSquare : pos->kSquare;
-    uint64_t kingZone = kingAttacks[kSq] | (1ULL << kSq);
 
-    // Extend one rank forward; 64-bit shifts discard off-board ranks
-    if (side == WHITE_INDEX) kingZone |= (kingZone << 8);
-    else                     kingZone |= (kingZone >> 8);
+    // 1. Count enemy attackers in the king zone when the opponent has a queen
+    int danger = 0;
+    if (pos->pieces[enemy][Queen] != 0) {
+        uint64_t kingZone = kingAttacks[kSq] | (1ULL << kSq);
 
-    int attackUnits = 0;
-    int attackersCount = 0;
-    uint64_t occ = pos->occupied;
+        // Extend one rank forward; 64-bit shifts discard off-board ranks
+        if (side == WHITE_INDEX) kingZone |= (kingZone << 8);
+        else                     kingZone |= (kingZone >> 8);
 
-    // 1. Count enemy attackers in the king zone
-    for (int p = Knight; p <= Queen; p++) {
-        uint64_t bb = pos->pieces[enemy][p];
-        while (bb) {
-            int sq = __builtin_ctzll(bb);
-            bb &= bb - 1;
+        int attackUnits = 0;
+        int attackersCount = 0;
+        uint64_t occ = pos->occupied;
 
-            uint64_t attacks = 0;
-            if (p == Knight)      attacks = knightAttacks[sq];
-            else if (p == Bishop) attacks = bishopAttacksFast(sq, occ);
-            else if (p == Rook)   attacks = rookAttacksFast(sq, occ);
-            else if (p == Queen)  attacks = bishopAttacksFast(sq, occ) | rookAttacksFast(sq, occ);
+        for (int p = Knight; p <= Queen; p++) {
+            uint64_t bb = pos->pieces[enemy][p];
+            while (bb) {
+                int sq = __builtin_ctzll(bb);
+                bb &= bb - 1;
 
-            uint64_t hits = attacks & kingZone;
-            if (hits) {
-                attackersCount++;
-                attackUnits += ATTACK_WEIGHT[p] * __builtin_popcountll(hits);
+                uint64_t attacks = 0;
+                if (p == Knight)      attacks = knightAttacks[sq];
+                else if (p == Bishop) attacks = bishopAttacksFast(sq, occ);
+                else if (p == Rook)   attacks = rookAttacksFast(sq, occ);
+                else if (p == Queen)  attacks = bishopAttacksFast(sq, occ) | rookAttacksFast(sq, occ);
+
+                uint64_t hits = attacks & kingZone;
+                if (hits) {
+                    attackersCount++;
+                    attackUnits += ATTACK_WEIGHT[p] * __builtin_popcountll(hits);
+                }
             }
+        }
+
+        // Apply attacking pressure only with at least two distinct attackers
+        if (attackersCount >= 2) {
+            if (attackUnits > SAFETY_TABLE_MAX) attackUnits = SAFETY_TABLE_MAX;
+            danger = safetyTable[attackUnits];
         }
     }
 
-    // Apply attacking pressure only with at least two distinct attackers
-    int danger = 0;
-    if (attackersCount >= 2) {
-        if (attackUnits > SAFETY_TABLE_MAX) attackUnits = SAFETY_TABLE_MAX;
-        danger = safetyTable[attackUnits];
-    }
-
-    // 2. Pawn shield for a king on a flank and its back ranks
+    // 2. Pawn shield for a king on a flank and its back ranks (tapered by MG phase)
     int shieldPenalty = 0;
-    int kRank = kSq / 8;
-    int kFile = kSq % 8;
+    int shieldSign = side == WHITE_INDEX ? -1 : 1;
+    int kRank = kSq >> 3;
+    int kFile = kSq & 7;
 
     bool whiteShieldActive = (side == WHITE_INDEX && kRank <= 1 && (kFile <= 2 || kFile >= 5));
     bool blackShieldActive = (side == BLACK_INDEX && kRank >= 6 && (kFile <= 2 || kFile >= 5));
@@ -454,18 +518,18 @@ static int evaluateKingSafety(Position* pos, int side) {
         for (int f = startFile; f <= endFile; f++) {
             uint64_t filePawns = pos->pieces[side][Pawn] & fileMask[f];
             if (!filePawns) {
-                shieldPenalty += 25; // Open file in front of the king
+                shieldPenalty += evalWeight(PARAM_MG_SHIELD_MISSING, shieldSign); // Open file in front of the king
             } else {
                 if (side == WHITE_INDEX) {
                     int pawnSq = __builtin_ctzll(filePawns);
                     int rank = pawnSq / 8;
-                    if (rank == 2)      shieldPenalty += 10; // White pawn on the third rank
-                    else if (rank >= 3) shieldPenalty += 20; // White pawn on the fourth rank or beyond
+                    if (rank == 2)      shieldPenalty += evalWeight(PARAM_MG_SHIELD_ONE_STEP, shieldSign); // White pawn on the third rank
+                    else if (rank >= 3) shieldPenalty += evalWeight(PARAM_MG_SHIELD_ADVANCED, shieldSign); // White pawn on the fourth rank or beyond
                 } else {
                     int pawnSq = 63 - __builtin_clzll(filePawns);
                     int rank = pawnSq / 8;
-                    if (rank == 5)      shieldPenalty += 10; // Black pawn on the sixth rank
-                    else if (rank <= 4) shieldPenalty += 20; // Black pawn on the fifth rank or beyond
+                    if (rank == 5)      shieldPenalty += evalWeight(PARAM_MG_SHIELD_ONE_STEP, shieldSign); // Black pawn on the sixth rank
+                    else if (rank <= 4) shieldPenalty += evalWeight(PARAM_MG_SHIELD_ADVANCED, shieldSign); // Black pawn on the fifth rank or beyond
                 }
             }
         }
@@ -494,9 +558,11 @@ static void evaluateRooks(Position* pos, int* mgScore, int* egScore) {
         // Open / semi-open file
         if (!hasFriendlyPawn) {
             if (!hasEnemyPawn) {
-                mgW += 20; egW += 15;
+                mgW += evalWeight(PARAM_MG_ROOK_OPEN, 1);
+                egW += evalWeight(PARAM_EG_ROOK_OPEN, 1);
             } else {
-                mgW += 10; egW += 8;
+                mgW += evalWeight(PARAM_MG_ROOK_SEMIOPEN, 1);
+                egW += evalWeight(PARAM_EG_ROOK_SEMIOPEN, 1);
             }
         }
 
@@ -506,9 +572,11 @@ static void evaluateRooks(Position* pos, int* mgScore, int* egScore) {
             bool targetsPawns = (pos->pieces[BLACK_INDEX][Pawn] & (0xFFULL << 48)) != 0;
 
             if (oppKingRank == 7 || targetsPawns) {
-                mgW += 35; egW += 50;
+                mgW += evalWeight(PARAM_MG_ROOK_SEVENTH_ACTIVE, 1);
+                egW += evalWeight(PARAM_EG_ROOK_SEVENTH_ACTIVE, 1);
             } else {
-                mgW += 20; egW += 30;
+                mgW += evalWeight(PARAM_MG_ROOK_SEVENTH, 1);
+                egW += evalWeight(PARAM_EG_ROOK_SEVENTH, 1);
             }
         }
     }
@@ -529,9 +597,11 @@ static void evaluateRooks(Position* pos, int* mgScore, int* egScore) {
         // Open / semi-open file
         if (!hasFriendlyPawn) {
             if (!hasEnemyPawn) {
-                mgB += 20; egB += 15;
+                mgB += evalWeight(PARAM_MG_ROOK_OPEN, -1);
+                egB += evalWeight(PARAM_EG_ROOK_OPEN, -1);
             } else {
-                mgB += 10; egB += 8;
+                mgB += evalWeight(PARAM_MG_ROOK_SEMIOPEN, -1);
+                egB += evalWeight(PARAM_EG_ROOK_SEMIOPEN, -1);
             }
         }
 
@@ -541,9 +611,11 @@ static void evaluateRooks(Position* pos, int* mgScore, int* egScore) {
             bool targetsPawns = (pos->pieces[WHITE_INDEX][Pawn] & (0xFFULL << 8)) != 0;
 
             if (oppKingRank == 0 || targetsPawns) {
-                mgB += 35; egB += 50;
+                mgB += evalWeight(PARAM_MG_ROOK_SEVENTH_ACTIVE, -1);
+                egB += evalWeight(PARAM_EG_ROOK_SEVENTH_ACTIVE, -1);
             } else {
-                mgB += 20; egB += 30;
+                mgB += evalWeight(PARAM_MG_ROOK_SEVENTH, -1);
+                egB += evalWeight(PARAM_EG_ROOK_SEVENTH, -1);
             }
         }
     }
@@ -552,9 +624,7 @@ static void evaluateRooks(Position* pos, int* mgScore, int* egScore) {
     *egScore = egW - egB;
 }
 
-int evalNew(Position* pos) {
-    int phase = pos->phase;
-    if (phase > 24) phase = 24;
+static inline int evalNewNumerator(Position* pos, int phase) {
     int mg = pos->mgEval;
     int eg = pos->egEval;
 
@@ -562,7 +632,11 @@ int evalNew(Position* pos) {
     int idx = pos->pawnKey & (PAWN_TT_SIZE - 1);
     PawnEntry* entry = &pawnTable[idx];
     int pawnMg, pawnEg;
-    if (entry->key == pos->pawnKey) {
+    if (
+#ifdef CHESSBOT_EVAL_TUNER
+        !evalTrace &&
+#endif
+        entry->key == pos->pawnKey) {
         pawnMg = entry->mgScore;
         pawnEg = entry->egScore;
     } else {
@@ -582,10 +656,12 @@ int evalNew(Position* pos) {
 
     // 3. Bishop pair
     if (__builtin_popcountll(pos->pieces[WHITE_INDEX][Bishop]) >= 2) {
-        mg += 30; eg += 45;
+        mg += evalWeight(PARAM_MG_BISHOP_PAIR, 1);
+        eg += evalWeight(PARAM_EG_BISHOP_PAIR, 1);
     }
     if (__builtin_popcountll(pos->pieces[BLACK_INDEX][Bishop]) >= 2) {
-        mg -= 30; eg -= 45;
+        mg -= evalWeight(PARAM_MG_BISHOP_PAIR, -1);
+        eg -= evalWeight(PARAM_EG_BISHOP_PAIR, -1);
     }
 
     // 4. King safety (middlegame only)
@@ -593,10 +669,61 @@ int evalNew(Position* pos) {
     int blackSafety = evaluateKingSafety(pos, BLACK_INDEX);
     mg += (whiteSafety - blackSafety);
 
-    // 5. Blend by game phase
-    int res = (phase * mg + (24 - phase) * eg) / 24;
-    return pos->whiteToMove ? res : -res;
+#ifdef CHESSBOT_MINOR_MOBILITY
+    int mobilityMg, mobilityEg;
+    evaluateMobilityThrough(pos, Bishop, &mobilityMg, &mobilityEg);
+    mg += mobilityMg;
+    eg += mobilityEg;
+#endif
+
+    return phase * mg + (24 - phase) * eg;
 }
+
+int evalNewHCE(Position* pos) {
+    int phase = pos->phase > 24 ? 24 : pos->phase;
+    int score = evalNewNumerator(pos, phase) / 24;
+    return pos->whiteToMove ? score : -score;
+}
+
+int evalNew(Position* pos) {
+#ifndef CHESSBOT_EVAL_TUNER
+    if (g_nnueActive) {
+        return nnueEvaluate(pos);
+    }
+#endif
+    return evalNewHCE(pos);
+}
+
+#ifdef CHESSBOT_EVAL_TUNER
+void printEvalTuningParameters(FILE* output) {
+    fputs("{\"weights\":[", output);
+    for (int i = 0; i < PARAM_COUNT; i++) {
+        fprintf(output, "%s{\"name\":\"%s\",\"value\":%d}", i ? "," : "",
+                evalParameterNames[i], evalWeights[i]);
+    }
+    fputs("]}\n", output);
+}
+
+void printEvalTuningFeatures(Position* pos, FILE* output) {
+    int coefficients[PARAM_COUNT] = {0};
+    int phase = pos->phase > 24 ? 24 : pos->phase;
+    evalTrace = coefficients;
+    int numerator = evalNewNumerator(pos, phase);
+    evalTrace = NULL;
+
+    int fixed = numerator;
+    for (int i = 0; i < PARAM_COUNT; i++) {
+        coefficients[i] *= evalParameterNames[i][0] == 'M' ? phase : 24 - phase;
+        fixed -= coefficients[i] * evalWeights[i];
+    }
+    fprintf(output, "{\"quiet\":true,\"fixed\":%d,\"score_white\":%d,\"features\":[",
+            fixed, numerator / 24);
+    for (int i = 0; i < PARAM_COUNT; i++) {
+        fprintf(output, "%s%d", i ? "," : "", coefficients[i]);
+    }
+    fputs("]}\n", output);
+}
+#endif
 
 int evalNewWhite(Position* pos){
     if(pos->whiteToMove) return evalNew(pos);

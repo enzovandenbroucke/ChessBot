@@ -10,3 +10,7 @@ __pycache__/
 /test.c
 /Compare.c
 /resources/*.bin
+/nnue/data/
+/nnue/checkpoints/
+/nnue/bullet_trainer/target/
+/nnue/bullet_trainer/checkpoints/

@@ -18,6 +18,9 @@ assert.equal(engine._cb_redo(), 1);
 const unchanged = state().fen;
 assert.equal(load('8/8/8/8/8/8/8/8 w - - 0 1'), 0);
 assert.equal(state().fen, unchanged);
+assert.equal(load(start.replace(' w ', '\tw\t')), 1);
+assert.equal(state().fen, start);
+assert.equal(load(start.replace(' w ', ' w')), 0);
 
 assert.equal(load('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1'), 1);
 assert.equal(engine._cb_move(4, 6, 5), 1);
@@ -36,6 +39,14 @@ const normal = search();
 assert.ok(state().legal.some(move => move.from === normal.move.from && move.to === normal.move.to));
 assert.equal(state().fen, beforeSearch, 'Search must not mutate the game position');
 assert.ok(normal.depth > 0);
+const square = name => name.charCodeAt(0) - 97 + (Number(name[1]) - 1) * 8;
+assert.ok(normal.pv.length > 0);
+assert.equal(square(normal.pv[0]), normal.move.from);
+assert.equal(square(normal.pv[0].slice(2)), normal.move.to);
+for (const move of normal.pv) {
+    const promotion = move.length === 5 ? '  nbrq'.indexOf(move[4]) : 0;
+    assert.equal(engine._cb_move(square(move), square(move.slice(2)), promotion), 1, move);
+}
 assert.equal(load('7k/8/5KQ1/8/8/8/8/8 w - - 0 1'), 1);
 const mate = search(5000);
 assert.ok(mate.score >= INF - 64, `Expected a mate search score, received ${mate.score}`);
@@ -48,6 +59,21 @@ assert.equal(evaluationFill(INF - 3), 100);
 assert.equal(evaluationFill(-INF + 3), 0);
 assert.equal(load('7k/6Q1/5K2/8/8/8/8/8 b - - 0 1'), 1);
 assert.equal(state().result, 1);
+
+assert.equal(load(start), 1);
+const cycle = [[6, 21], [62, 45], [21, 6], [45, 62]];
+for (const [from, to] of cycle) assert.equal(engine._cb_move(from, to, 5), 1);
+assert.equal(state().result, 0, 'The second occurrence does not end the game');
+for (const [from, to] of cycle) assert.equal(engine._cb_move(from, to, 5), 1);
+assert.equal(state().result, 4);
+assert.equal(engine._cb_move(6, 21, 5), 0);
+assert.equal(engine._cb_undo(), 1);
+assert.equal(state().result, 0);
+assert.equal(engine._cb_redo(), 1);
+assert.equal(state().result, 4);
+assert.equal(load('7k/8/8/8/8/8/8/K7 w - - 0 1'), 1);
+assert.equal(state().result, 6);
+assert.equal(search().move, null);
 
 const clock = new GameClock(300000, 5000);
 clock.start(0, 0);

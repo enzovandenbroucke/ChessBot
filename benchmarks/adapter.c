@@ -1,9 +1,16 @@
 /* Private measurement protocol, not a public UCI implementation. */
 #include <inttypes.h>
+#include <limits.h>
 static int benchmarkDepth;
 static uint64_t benchmarkFixedMs;
 #define CHESSBOT_SEARCH_ITERATION(depth) (benchmarkDepth = (depth))
 #define CHESSBOT_BENCHMARK
+#if BENCH_VERSION == 17
+static int benchmarkNodeLimit;
+static int benchmarkScore;
+#define CHESSBOT_SEARCH_NODE_LIMIT benchmarkNodeLimit
+#define CHESSBOT_SEARCH_SCORE(score) (benchmarkScore = (score))
+#endif
 
 #if BENCH_VERSION == 10
 #include "../bots/v10t.h"
@@ -39,11 +46,15 @@ extern __thread PawnEntry pawnTable[16384];
 static bool benchmarkBookEnabled;
 
 static void resetSearch(void) {
+#if BENCH_VERSION == 17
+    resetSearchTables17();
+#else
     memset(JOIN(tt,SUFFIX), 0, TT_SIZE_THREADED * sizeof(TTEntry));
     memset(JOIN(thread_pvTable,SUFFIX), 0, sizeof(JOIN(thread_pvTable,SUFFIX)));
     memset(JOIN(thread_pvLength,SUFFIX), 0, sizeof(JOIN(thread_pvLength,SUFFIX)));
     memset(JOIN(thread_killers,SUFFIX), 0, sizeof(JOIN(thread_killers,SUFFIX)));
     memset(pawnTable, 0, 16384 * sizeof(PawnEntry));
+#endif
     JOIN(inBook,SUFFIX) = benchmarkBookEnabled;
 }
 
@@ -115,19 +126,48 @@ int main(void) {
                 if (pos->historyPly >= 1024 || !pushUci(pos, token)) { ok = false; break; }
             }
             printf("{\"ok\":%s}\n", ok ? "true" : "false");
-        } else if (!strncmp(line, "search ", 7)) {
+#if BENCH_VERSION == 17
+        } else if (!strcmp(line, "eval")) {
+            printf("{\"score_white\":%d}\n", evalNewWhite(pos));
+#endif
+        }
+#ifdef CHESSBOT_EVAL_TUNER
+        else if (!strcmp(line, "eval-parameters")) {
+            printEvalTuningParameters(stdout);
+        } else if (!strcmp(line, "eval-features")) {
+            generateMoves(pos);
+            bool quiet = pos->moves[0] > 0 && !isInCheck(pos) &&
+                         !hasInsufficientMaterial(pos) && pos->halfMove < 100;
+            for (int i = 1; quiet && i <= (int)pos->moves[0]; i++) {
+                uint64_t m = pos->moves[i];
+                if (!isVacant(promotion(m)) || (!isVacant(captured(m)) && seeLegal(pos, m) > 0)) {
+                    quiet = false;
+                }
+            }
+            if (quiet) printEvalTuningFeatures(pos, stdout);
+            else puts("{\"quiet\":false}");
+        }
+#endif
+        else if (!strncmp(line, "search ", 7)) {
             char mode[16]; uint64_t budget, increment = 0;
-            if (sscanf(line + 7, "%15s %" SCNu64 " %" SCNu64, mode, &budget, &increment) < 2 ||
-                !budget || budget > 3600000 || (strcmp(mode,"fixed") && strcmp(mode,"clock"))) {
+            if (sscanf(line + 7, "%15s %" SCNu64 " %" SCNu64, mode, &budget, &increment) < 2) {
+                puts("{\"error\":\"invalid search budget\"}"); continue;
+            }
+            bool fixed = !strcmp(mode, "fixed");
+            bool nodes = BENCH_VERSION == 17 && !strcmp(mode, "nodes");
+            if (!(fixed || nodes || !strcmp(mode, "clock")) || !budget ||
+                budget > (nodes ? INT_MAX : 3600000) || increment > 3600000 || (nodes && increment)) {
                 puts("{\"error\":\"invalid search budget\"}"); continue;
             }
             benchmarkDepth = 0; pos->nodeCount = 0;
-            benchmarkFixedMs = !strcmp(mode, "fixed") ? budget : 0;
+            benchmarkFixedMs = fixed ? budget : nodes ? 1 : 0;
             bool previousBookState = JOIN(inBook,SUFFIX);
             if (benchmarkFixedMs) JOIN(inBook,SUFFIX) = false;
             double start = wallMs();
 #if BENCH_VERSION == 17
-            uint64_t m = getBestMoveDynamic17(pos, budget, increment);
+            benchmarkNodeLimit = nodes ? (int)budget : 0;
+            uint64_t m = getBestMoveDynamic17(pos, nodes ? 1 : budget, increment);
+            benchmarkNodeLimit = 0;
 #else
             uint64_t limit = benchmarkFixedMs ? budget : budget / 25 + increment / 2;
             if (!benchmarkFixedMs && limit > budget * 3 / 4) limit = budget * 3 / 4;
@@ -138,8 +178,13 @@ int main(void) {
             bool usedBook = !benchmarkFixedMs && m && JOIN(inBook,SUFFIX);
             if (benchmarkFixedMs) JOIN(inBook,SUFFIX) = previousBookState;
             char text[6]; uciMove(m, text);
-            printf("{\"move\":\"%s\",\"nodes\":%d,\"depth\":%d,\"elapsed_ms\":%.6f,\"book\":%s}\n",
+            printf("{\"move\":\"%s\",\"nodes\":%" PRIu64 ",\"depth\":%d,\"elapsed_ms\":%.6f,\"book\":%s",
                    text, pos->nodeCount, benchmarkDepth, elapsed, usedBook ? "true" : "false");
+#if BENCH_VERSION == 17
+            if (benchmarkDepth > 0) printf(",\"score\":%d", benchmarkScore);
+            else fputs(",\"score\":null", stdout);
+#endif
+            puts("}");
         } else puts("{\"error\":\"unknown command\"}");
     }
     free(JOIN(tt,SUFFIX)); freePosition(pos); freeGlobalData();

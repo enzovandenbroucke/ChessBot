@@ -6,6 +6,16 @@
 /* Leave space in the engine's 2048-entry history for recursive search. */
 #define UI_MAX_HISTORY 1024
 
+typedef enum {
+    GAME_PLAYING,
+    GAME_CHECKMATE,
+    GAME_STALEMATE,
+    GAME_FIFTY_MOVES,
+    GAME_THREEFOLD,
+    GAME_HISTORY_LIMIT,
+    GAME_INSUFFICIENT_MATERIAL
+} GameResult;
+
 typedef struct {
     Position* position;
     uint64_t history[UI_MAX_HISTORY];
@@ -14,7 +24,7 @@ typedef struct {
     int historyCursor;
     int legalCount;
     int whiteScore;
-    const char* status;
+    GameResult result;
 } Game;
 
 bool loadGame(Game* game, const char* fen);

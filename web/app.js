@@ -98,7 +98,7 @@ function renderEvaluation() {
   if (state.result === 1) {
     score = state.whiteToMove ? -INF : INF;
     description = t('mateWin', { side: sideName(score > 0 ? 0 : 1) });
-  } else if ([2, 3, 4].includes(state.result)) {
+  } else if ([2, 3, 4, 6].includes(state.result)) {
     score = 0; description = t('draw');
   } else if (analysis && analysis.depth > 0) {
     score = analysis.score;
@@ -162,7 +162,7 @@ function render() {
   $('resign').disabled = busy || mode !== 'play' || terminal();
   $('load-fen').disabled = busy; $('copy-fen').disabled = busy;
   $('fen').value = state.fen;
-  const results = ['', 'checkmate', 'stalemate', 'fiftyMoves', 'repetition', 'historyLimit'];
+  const results = ['', 'checkmate', 'stalemate', 'fiftyMoves', 'repetition', 'historyLimit', 'insufficientMaterial'];
   $('turn-status').textContent = resigned !== null
     ? t('resigned', { side: sideName(resigned), winner: sideName(1 - resigned) })
     : flag !== null ? t('timeout', { side: sideName(flag) })

@@ -10,3 +10,5 @@ $testArgs = @()
 if ($Extended) { $testArgs += '--extended' }
 & $program @testArgs
 if ($LASTEXITCODE -ne 0) { throw "Engine tests failed (exit $LASTEXITCODE)." }
+& (Join-Path $PSScriptRoot "build/$Configuration/staged-picker-tests.exe")
+if ($LASTEXITCODE -ne 0) { throw "Staged picker tests failed (exit $LASTEXITCODE)." }

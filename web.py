@@ -55,7 +55,7 @@ def build(configuration, compiler=None):
               '-sSTACK_SIZE=1048576', '-sFILESYSTEM=0',
               '-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString']
     sources = ['web/bridge.c', 'ui/Game.c', 'Board.c', 'Position.c',
-               'Eval.c', 'Data.c', 'Zobrist.c']
+               'Eval.c', 'NNUE.c', 'Data.c', 'Zobrist.c']
     command = ([sys.executable, str(compiler_path)] if compiler_path.suffix == '.py'
                else [str(compiler_path)])
     print(f'Building ChessBot WebAssembly ({configuration})', flush=True)

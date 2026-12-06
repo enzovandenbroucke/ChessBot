@@ -8,5 +8,6 @@
 
 uint64_t computeHash(Position* pos);
 uint64_t newHash(Position* pos, uint64_t m, int p);
+uint64_t enPassantHash(const Position* pos);
 
 #endif
