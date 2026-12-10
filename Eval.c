@@ -679,6 +679,65 @@ static inline int evalNewNumerator(Position* pos, int phase) {
     return phase * mg + (24 - phase) * eg;
 }
 
+/* Center Manhattan distance (0 at d4/d5/e4/e5, 6 at corners a1/h1/a8/h8). */
+static const int CENTER_MANHATTAN[64] = {
+    6, 5, 4, 3, 3, 4, 5, 6,
+    5, 4, 3, 2, 2, 3, 4, 5,
+    4, 3, 2, 1, 1, 2, 3, 4,
+    3, 2, 1, 0, 0, 1, 2, 3,
+    3, 2, 1, 0, 0, 1, 2, 3,
+    4, 3, 2, 1, 1, 2, 3, 4,
+    5, 4, 3, 2, 2, 3, 4, 5,
+    6, 5, 4, 3, 3, 4, 5, 6
+};
+
+static inline int manhattanDist(int sq1, int sq2) {
+    int df = (sq1 & 7) - (sq2 & 7);
+    int dr = (sq1 >> 3) - (sq2 >> 3);
+    return (df < 0 ? -df : df) + (dr < 0 ? -dr : dr);
+}
+
+static inline bool hasBareKing(const Position* pos) {
+    uint64_t w = pos->byColor[WHITE_INDEX];
+    uint64_t b = pos->byColor[BLACK_INDEX];
+    return ((w & (w - 1)) == 0) || ((b & (b - 1)) == 0);
+}
+
+static int evalEndgameMopUp(Position* pos) {
+    int score = evalNewHCE(pos); /* side-to-move perspective */
+    int whiteScore = pos->whiteToMove ? score : -score;
+
+    /* Apply mop-up driving bonus when one side has a clear winning advantage. */
+    if (whiteScore >= 200 || whiteScore <= -200) {
+        bool whiteWinning = (whiteScore > 0);
+        int winK = whiteWinning ? pos->KSquare : pos->kSquare;
+        int loseK = whiteWinning ? pos->kSquare : pos->KSquare;
+        int mopUp = 10 * CENTER_MANHATTAN[loseK] + 4 * (14 - manhattanDist(winK, loseK));
+
+        /* In KBN vs K, steer the losing king toward the corner matching the bishop's color. */
+        int winIdx = whiteWinning ? WHITE_INDEX : BLACK_INDEX;
+        int loseIdx = whiteWinning ? BLACK_INDEX : WHITE_INDEX;
+        if ((pos->byColor[loseIdx] & (pos->byColor[loseIdx] - 1)) == 0 &&
+            pos->pieces[winIdx][Pawn] == 0 && pos->pieces[winIdx][Rook] == 0 &&
+            pos->pieces[winIdx][Queen] == 0 &&
+            __builtin_popcountll(pos->pieces[winIdx][Bishop]) == 1 &&
+            __builtin_popcountll(pos->pieces[winIdx][Knight]) == 1) {
+            int bSq = __builtin_ctzll(pos->pieces[winIdx][Bishop]);
+            bool lightBishop = (((bSq & 7) + (bSq >> 3)) & 1) != 0;
+            int c1 = lightBishop ? 56 : 0;  /* a8 or a1 */
+            int c2 = lightBishop ? 7  : 63; /* h1 or h8 */
+            int d1 = manhattanDist(loseK, c1);
+            int d2 = manhattanDist(loseK, c2);
+            int cornerDist = d1 < d2 ? d1 : d2;
+            mopUp += 12 * (7 - cornerDist);
+        }
+
+        whiteScore += whiteWinning ? mopUp : -mopUp;
+    }
+
+    return pos->whiteToMove ? whiteScore : -whiteScore;
+}
+
 int evalNewHCE(Position* pos) {
     int phase = pos->phase > 24 ? 24 : pos->phase;
     int score = evalNewNumerator(pos, phase) / 24;
@@ -688,6 +747,15 @@ int evalNewHCE(Position* pos) {
 int evalNew(Position* pos) {
 #ifndef CHESSBOT_EVAL_TUNER
     if (g_nnueActive) {
+        /*
+         * Lichess eval training data filters out <4-piece positions and mate-labeled
+         * bare-king endgames; fall back to exact HCE + mop-up whenever either side
+         * has a bare king (which also covers all 3-piece endgames like KQ/KR/KP vs K)
+         * while keeping NNUE active on balanced 4-piece endgames (KP vs KP, KQ vs KR).
+         */
+        if (hasBareKing(pos)) {
+            return evalEndgameMopUp(pos);
+        }
         return nnueEvaluate(pos);
     }
 #endif

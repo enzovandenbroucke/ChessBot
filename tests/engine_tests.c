@@ -1,8 +1,8 @@
 #include "Board.h"
-#include "bots/v17t.h"
+#include "bots/v18t.h"
 #include <inttypes.h>
 
-__thread TTEntry* tt17;
+__thread TTEntry* tt18;
 
 static int failures, checks;
 static const char *context;
@@ -145,18 +145,18 @@ static void drawRegressions(Position* pos) {
 }
 
 static void searchRegressions(Position* pos) {
-    tt17 = calloc(TT_SIZE_THREADED, sizeof(TTEntry));
+    tt18 = calloc(TT_SIZE_THREADED, sizeof(TTEntry));
     context = "search table allocation";
-    CHECK(tt17 != NULL);
-    if (!tt17) return;
-    resetSearchTables17();
+    CHECK(tt18 != NULL);
+    if (!tt18) return;
+    resetSearchTables18();
 
     context = "mate at the fifty-move limit";
     load(pos, "7k/6Q1/5K2/8/8/8/8/8 b - - 100 50");
     pos->historyPly = 1;
     pos->startTime = get_real_time_ms();
-    CHECK(search17(pos, 1, -INF, INF, true, 0, 0) == -INF);
-    CHECK(quiescenceSearch17(pos, -INF, INF) == -INF);
+    CHECK(search18(pos, 1, -INF, INF, true, 0, 0) == -INF);
+    CHECK(quiescenceSearch18(pos, -INF, INF) == -INF);
 
     context = "twofold repetition draw inside search";
     load(pos, "4k3/8/8/8/8/8/8/R3K3 w - - 0 1");
@@ -164,23 +164,23 @@ static void searchRegressions(Position* pos) {
     for (int i = 0; i < 4; ++i) CHECK(playTestMove(pos, cycle[i][0], cycle[i][1]));
     pos->startTime = get_real_time_ms();
     CHECK(isRepetition(pos));
-    CHECK(search17(pos, 1, -INF, INF, false, 0, 0) == 0);
-    CHECK(quiescenceSearch17(pos, -INF, INF) == 0);
+    CHECK(search18(pos, 1, -INF, INF, false, 0, 0) == 0);
+    CHECK(quiescenceSearch18(pos, -INF, INF) == 0);
 
     context = "interrupted quiescence";
     load(pos, "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
     pos->timeLimit = 0;
     pos->startTime = get_real_time_ms() - 100;
     pos->nodeCount = 2047;
-    CHECK(quiescenceSearch17(pos, -INF, INF) == 0 && pos->stopSearch);
-    CHECK(getEntry(tt17, ttSize17, pos->currentHash).key != pos->currentHash);
+    CHECK(quiescenceSearch18(pos, -INF, INF) == 0 && pos->stopSearch);
+    CHECK(getEntry(tt18, ttSize18, pos->currentHash).key != pos->currentHash);
     CHECK(pos->historyPly == 0 && pos->currentDepth == 0);
     consistent(pos);
 
     context = "futility preserves the first legal move";
     load(pos, "k3r3/8/8/8/8/8/4N3/4K3 w - - 0 1");
     pos->startTime = get_real_time_ms();
-    CHECK(search17(pos, 2, 1000, 1001, true, 0, 0) < 0);
+    CHECK(search18(pos, 2, 1000, 1001, true, 0, 0) < 0);
 
     context = "SEE exact magnitude on multi-step exchanges";
     // RxQ (d1xd4) where black queen on d4 is defended by black pawn on e5: +900 - 500 = +400
@@ -222,32 +222,33 @@ static void searchRegressions(Position* pos) {
     CHECK(found);
 
     context = "TT aging replaces stale deep entries";
-    clearTableSize(tt17, ttSize17);
+    clearTableSize(tt18, ttSize18);
     uint64_t k1 = 0x123456789ABCDEF0ULL;
-    uint64_t k2 = k1 ^ (ttSize17 * 3ULL); // collides in same bucket
-    addEntryGen(tt17, ttSize17, k1, 50, 123, 18, FLAG_EXACT, 1);
-    CHECK(getEntry(tt17, ttSize17, k1).key == k1);
+    uint64_t k2 = k1 ^ (ttSize18 * 3ULL); // collides in same bucket
+    addEntryGen(tt18, ttSize18, k1, 50, 123, 18, FLAG_EXACT, 1);
+    CHECK(getEntry(tt18, ttSize18, k1).key == k1);
     // Same generation shallower entry should NOT evict deeper entry of another key
-    addEntryGen(tt17, ttSize17, k2, 20, 456, 6, FLAG_EXACT, 1);
-    CHECK(getEntry(tt17, ttSize17, k1).key == k1);
+    addEntryGen(tt18, ttSize18, k2, 20, 456, 6, FLAG_EXACT, 1);
+    CHECK(getEntry(tt18, ttSize18, k1).key == k1);
     // Newer generation shallower entry SHOULD evict stale entry
-    addEntryGen(tt17, ttSize17, k2, 20, 456, 6, FLAG_EXACT, 2);
-    CHECK(getEntry(tt17, ttSize17, k2).key == k2 && ttGen(getEntry(tt17, ttSize17, k2)) == 2);
+    addEntryGen(tt18, ttSize18, k2, 20, 456, 6, FLAG_EXACT, 2);
+    CHECK(getEntry(tt18, ttSize18, k2).key == k2 && ttGen(getEntry(tt18, ttSize18, k2)) == 2);
 
     context = "signed history ordering resolution";
-    resetSearchTables17();
-    QuietOrdering17 qo = {0, 0, 0, WHITE_INDEX};
+    load(pos, START_FEN);
+    resetSearchTables18();
+    QuietOrdering18 qo = {0, 0, 0, WHITE_INDEX, NULL};
     uint64_t mPos = makeOrdinaryMove(1, 18, Vacant, 0, 0);
     uint64_t mZero = makeOrdinaryMove(6, 21, Vacant, 0, 0);
     uint64_t mNeg = makeOrdinaryMove(12, 28, Vacant, 0, 0);
-    historyTable17[WHITE_INDEX][1][18] = 16;    // small positive bonus
-    historyTable17[WHITE_INDEX][6][21] = 0;     // untried
-    historyTable17[WHITE_INDEX][12][28] = -200; // negative malus
-    CHECK(scoreQuietMove17(mPos, qo) > scoreQuietMove17(mZero, qo));
-    CHECK(scoreQuietMove17(mZero, qo) > scoreQuietMove17(mNeg, qo));
+    historyTable18[WHITE_INDEX][1][18] = 16;    // small positive bonus
+    historyTable18[WHITE_INDEX][6][21] = 0;     // untried
+    historyTable18[WHITE_INDEX][12][28] = -200; // negative malus
+    CHECK(scoreQuietMove18(pos, mPos, qo) > scoreQuietMove18(pos, mZero, qo));
+    CHECK(scoreQuietMove18(pos, mZero, qo) > scoreQuietMove18(pos, mNeg, qo));
 
-    free(tt17);
-    tt17 = NULL;
+    free(tt18);
+    tt18 = NULL;
 }
 
 static void hashAndBookRegressions(Position* pos) {
@@ -295,7 +296,10 @@ static void checkNnueTree(Position* pos, int depth) {
     int inc = nnueEvaluate(pos);
     int ref = nnueEvaluateScalar(pos);
     CHECK(inc == ref);
-    CHECK(evalNew(pos) == ref);
+    if ((pos->byColor[WHITE_INDEX] & (pos->byColor[WHITE_INDEX] - 1)) != 0 &&
+        (pos->byColor[BLACK_INDEX] & (pos->byColor[BLACK_INDEX] - 1)) != 0) {
+        CHECK(evalNew(pos) == ref);
+    }
     if (depth <= 0) return;
 
     generateMoves(pos);
@@ -393,6 +397,17 @@ static void nnueRegressions(Position* pos) {
             CHECK(nnueEvaluate(pos) == nnueEvaluateScalar(pos));
         }
     }
+
+    /* Endgame mop-up fallback for <=4 pieces or bare-king positions under NNUE. */
+    load(pos, "4k3/8/8/8/8/8/8/4K2Q w - - 0 1");
+    int kqCenter = evalNew(pos);
+    load(pos, "k7/8/2K5/8/8/8/8/7Q w - - 0 1");
+    int kqCorner = evalNew(pos);
+    CHECK(kqCenter > 700 && kqCorner > kqCenter);
+    load(pos, "4k2r/8/8/8/8/8/8/4K3 w - - 0 1");
+    CHECK(evalNew(pos) < -400);
+    load(pos, "4k3/8/8/8/8/8/4P3/4K2R w - - 0 1");
+    CHECK(evalNew(pos) > 500);
 
     /* Disabling and unloading cleanly restore HCE. */
     load(pos, START_FEN);

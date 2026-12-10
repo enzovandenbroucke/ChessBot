@@ -23,8 +23,8 @@ PIECE_MAP = {
 DEFAULT_FENS = [
     ("Startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
     ("After 1.e4 e5 (b)", "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"),
-    ("White up a Queen", "4k3/8/8/8/8/8/8/4K2Q w - - 0 1"),
-    ("Black up a Rook", "4k2r/8/8/8/8/8/8/4K3 w - - 0 1"),
+    ("White up a Queen", "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+    ("Black up a Rook", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w KQkq - 0 1"),
     ("Kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"),
 ]
 

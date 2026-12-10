@@ -349,11 +349,11 @@ class AdapterIntegrationTests(unittest.TestCase):
                 finally:
                     client.close()
 
-    def test_v17_fixed_node_search_is_repeatable(self):
+    def test_v18_fixed_node_search_is_repeatable(self):
         import chess
         from run import Adapter, ROOT
         binaries = Path(os.environ.get('CHESSBOT_BENCH_BINARIES', ROOT/'build/benchmarks'))
-        client = Adapter('candidate', None, executable=binaries/'v17.exe')
+        client = Adapter('candidate', None, executable=binaries/'v18.exe')
         try:
             board = chess.Board()
             replies = []
@@ -381,7 +381,7 @@ class AdapterIntegrationTests(unittest.TestCase):
             book = Path(directory)/'test.bin'
             board = chess.Board()
             book.write_bytes(struct.pack('>QHHI', chess.polyglot.zobrist_hash(board), (12 << 6) | 28, 1, 0))
-            for version in range(10,18):
+            for version in (10,11,12,13,14,15,16,18):
                 with self.subTest(version=version):
                     client = Adapter(version, binaries, book)
                     try:
@@ -402,7 +402,7 @@ class AdapterIntegrationTests(unittest.TestCase):
                     finally:
                         client.close()
             with self.assertRaises(RuntimeError):
-                Adapter(17, binaries, Path(directory)/'missing.bin')
+                Adapter(18, binaries, Path(directory)/'missing.bin')
 
 
 if __name__ == '__main__':

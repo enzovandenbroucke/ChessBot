@@ -5,7 +5,7 @@ static int benchmarkDepth;
 static uint64_t benchmarkFixedMs;
 #define CHESSBOT_SEARCH_ITERATION(depth) (benchmarkDepth = (depth))
 #define CHESSBOT_BENCHMARK
-#if BENCH_VERSION == 17
+#if BENCH_VERSION == 18
 static int benchmarkNodeLimit;
 static int benchmarkScore;
 #define CHESSBOT_SEARCH_NODE_LIMIT benchmarkNodeLimit
@@ -33,9 +33,9 @@ static int benchmarkScore;
 #elif BENCH_VERSION == 16
 #include "../bots/v16t.h"
 #define SUFFIX 16
-#elif BENCH_VERSION == 17
-#include "../bots/v17t.h"
-#define SUFFIX 17
+#elif BENCH_VERSION == 18
+#include "../bots/v18t.h"
+#define SUFFIX 18
 #else
 #error Unsupported benchmark version
 #endif
@@ -46,8 +46,8 @@ extern __thread PawnEntry pawnTable[16384];
 static bool benchmarkBookEnabled;
 
 static void resetSearch(void) {
-#if BENCH_VERSION == 17
-    resetSearchTables17();
+#if BENCH_VERSION == 18
+    resetSearchTables18();
 #else
     memset(JOIN(tt,SUFFIX), 0, TT_SIZE_THREADED * sizeof(TTEntry));
     memset(JOIN(thread_pvTable,SUFFIX), 0, sizeof(JOIN(thread_pvTable,SUFFIX)));
@@ -126,7 +126,7 @@ int main(void) {
                 if (pos->historyPly >= 1024 || !pushUci(pos, token)) { ok = false; break; }
             }
             printf("{\"ok\":%s}\n", ok ? "true" : "false");
-#if BENCH_VERSION == 17
+#if BENCH_VERSION == 18
         } else if (!strcmp(line, "eval")) {
             printf("{\"score_white\":%d}\n", evalNewWhite(pos));
 #endif
@@ -154,7 +154,7 @@ int main(void) {
                 puts("{\"error\":\"invalid search budget\"}"); continue;
             }
             bool fixed = !strcmp(mode, "fixed");
-            bool nodes = BENCH_VERSION == 17 && !strcmp(mode, "nodes");
+            bool nodes = BENCH_VERSION == 18 && !strcmp(mode, "nodes");
             if (!(fixed || nodes || !strcmp(mode, "clock")) || !budget ||
                 budget > (nodes ? INT_MAX : 3600000) || increment > 3600000 || (nodes && increment)) {
                 puts("{\"error\":\"invalid search budget\"}"); continue;
@@ -164,9 +164,9 @@ int main(void) {
             bool previousBookState = JOIN(inBook,SUFFIX);
             if (benchmarkFixedMs) JOIN(inBook,SUFFIX) = false;
             double start = wallMs();
-#if BENCH_VERSION == 17
+#if BENCH_VERSION == 18
             benchmarkNodeLimit = nodes ? (int)budget : 0;
-            uint64_t m = getBestMoveDynamic17(pos, nodes ? 1 : budget, increment);
+            uint64_t m = getBestMoveDynamic18(pos, nodes ? 1 : budget, increment);
             benchmarkNodeLimit = 0;
 #else
             uint64_t limit = benchmarkFixedMs ? budget : budget / 25 + increment / 2;
@@ -180,7 +180,7 @@ int main(void) {
             char text[6]; uciMove(m, text);
             printf("{\"move\":\"%s\",\"nodes\":%" PRIu64 ",\"depth\":%d,\"elapsed_ms\":%.6f,\"book\":%s",
                    text, pos->nodeCount, benchmarkDepth, elapsed, usedBook ? "true" : "false");
-#if BENCH_VERSION == 17
+#if BENCH_VERSION == 18
             if (benchmarkDepth > 0) printf(",\"score\":%d", benchmarkScore);
             else fputs(",\"score\":null", stdout);
 #endif

@@ -25,13 +25,13 @@ static void uciPrintInfo(const Position* pos, int depth, int score,
 #define CHESSBOT_UCI_INFO(pos, depth, score, pv, pvLen) \
     uciPrintInfo((pos), (depth), (score), (pv), (pvLen))
 
-#include "bots/v17t.h"
+#include "bots/v18t.h"
 
-#define UCI_ENGINE_NAME   "ChessBot v17.1"
+#define UCI_ENGINE_NAME   "ChessBot v18"
 #define UCI_ENGINE_AUTHOR "Enzo Vandenbroucke"
 #define UCI_LINE_BUF      65536
 
-__thread TTEntry* tt17 = NULL;
+__thread TTEntry* tt18 = NULL;
 
 static int uciHashMb = 32;
 static uint64_t uciMoveOverhead = 20;
@@ -166,11 +166,11 @@ static bool resizeHash(int mb) {
 
     TTEntry* next = calloc(entries, sizeof(TTEntry));
     if (!next) return false;
-    free(tt17);
-    tt17 = next;
-    ttSize17 = entries;
+    free(tt18);
+    tt18 = next;
+    ttSize18 = entries;
     uciHashMb = mb;
-    thread_ttGen17 = 0;
+    thread_ttGen18 = 0;
     return true;
 }
 
@@ -311,22 +311,22 @@ static void handleGo(Position* pos, char* args) {
     pos->movesToGo = movestogo;
     pos->moveOverhead = uciMoveOverhead;
     pos->pollStop = uciPollStop;
-    inBook17 = uciOwnBook && bookEntries != NULL && bookSize > 0;
+    inBook18 = uciOwnBook && bookEntries != NULL && bookSize > 0;
 
     uint64_t timeLeft = 0;
     uint64_t increment = 0;
 
     if (infinite) {
         pos->infiniteSearch = true;
-        inBook17 = false;
+        inBook18 = false;
     } else if (nodes > 0) {
         pos->nodeLimit = nodes;
         pos->infiniteSearch = true;
-        inBook17 = false;
+        inBook18 = false;
     } else if (depth > 0 && !hasTime && movetime == 0) {
         pos->maxSearchDepth = depth > MAX_DEPTH ? MAX_DEPTH : depth;
         pos->infiniteSearch = true;
-        inBook17 = false;
+        inBook18 = false;
     } else if (movetime > 0) {
         pos->fixedTime = true;
         timeLeft = movetime > uciMoveOverhead ? movetime - uciMoveOverhead : 1;
@@ -342,7 +342,7 @@ static void handleGo(Position* pos, char* args) {
         timeLeft = 1000;
     }
 
-    uint64_t best = getBestMoveDynamic17(pos, timeLeft, increment);
+    uint64_t best = getBestMoveDynamic18(pos, timeLeft, increment);
     char mv[6];
     formatUciMove(best, mv);
     printf("bestmove %s\n", mv);
@@ -409,7 +409,7 @@ static void handleSetOption(Position* pos, char* args) {
             initOpeningBook(uciBookFile);
         }
     } else if (!strcasecmp(namePos, "Clear Hash")) {
-        resetSearchTables17();
+        resetSearchTables18();
     }
 }
 
@@ -434,7 +434,7 @@ int main(void) {
         return 1;
     }
     initBoard(pos, START_FEN);
-    resetSearchTables17();
+    resetSearchTables18();
     /* Silently auto-load default NNUE network if present next to the engine. */
     if (nnueLoadFile(uciEvalFile)) {
         nnueSetEnabled(uciUseNNUE);
@@ -472,7 +472,7 @@ int main(void) {
             puts("readyok");
             fflush(stdout);
         } else if (!strcmp(cmd, "ucinewgame")) {
-            resetSearchTables17();
+            resetSearchTables18();
             initBoard(pos, START_FEN);
         } else if (!strncmp(cmd, "position", 8) && (cmd[8] == ' ' || cmd[8] == '\t' || cmd[8] == '\0')) {
             handlePosition(pos, cmd + 8);
@@ -498,8 +498,8 @@ int main(void) {
         }
     }
 
-    free(tt17);
-    tt17 = NULL;
+    free(tt18);
+    tt18 = NULL;
     freePosition(pos);
     freeGlobalData();
     return 0;

@@ -1,9 +1,9 @@
 #ifndef CHESSBOT_STAGED_PICKER
 #define CHESSBOT_STAGED_PICKER
 #endif
-#include "bots/v17t.h"
+#include "bots/v18t.h"
 
-__thread TTEntry* tt17;
+__thread TTEntry* tt18;
 
 static const char* context;
 static int failures;
@@ -16,8 +16,8 @@ static int failures;
 } while (0)
 
 static int moveStage(Position* pos, uint64_t m) {
-    if (!isTacticalMove17(m)) return PICK_QUIET17;
-    return see(pos, m) >= 0 ? PICK_GOOD17 : PICK_BAD17;
+    if (!isTacticalMove18(m)) return PICK_QUIET18;
+    return see(pos, m) >= 0 ? PICK_GOOD18 : PICK_BAD18;
 }
 
 static void checkPicker(Position* pos, bool legal, bool allStages) {
@@ -30,7 +30,7 @@ static void checkPicker(Position* pos, bool legal, bool allStages) {
     if (allStages) {
         bool found[4] = {false};
         for (int i = 0; i < count; i++) found[moveStage(pos, original[i])] = true;
-        CHECK(found[PICK_GOOD17] && found[PICK_QUIET17] && found[PICK_BAD17]);
+        CHECK(found[PICK_GOOD18] && found[PICK_QUIET18] && found[PICK_BAD18]);
     }
 
     // No preferred move, distinct PV and TT moves, repeated preferred move, unmatched TT move.
@@ -40,13 +40,13 @@ static void checkPicker(Position* pos, bool legal, bool allStages) {
         uint64_t pv = scenario ? original[count - 1] : 0;
         uint16_t tt = scenario == 1 ? toSmallMove(original[count - 2]) :
                       scenario == 2 ? toSmallMove(pv) : scenario == 3 ? UINT16_MAX : 0;
-        MovePicker17 picker = startMovePicker17(pos, 0, count, pv, tt, 0);
+        MovePicker18 picker = startMovePicker18(pos, 0, count, pv, tt, 0);
         bool seen[255] = {false};
-        int lastStage = PICK_PREFERRED17;
+        int lastStage = PICK_PREFERRED18;
         uint64_t lastScored = 0;
         int sent = 0;
         uint64_t m;
-        while ((m = nextMove17(&picker)) != 0) {
+        while ((m = nextMove18(&picker)) != 0) {
             int index = 0;
             while (index < count && (original[index] & WITHOUT_MVSCORE_CACHE) !=
                    (m & WITHOUT_MVSCORE_CACHE)) index++;
@@ -58,7 +58,7 @@ static void checkPicker(Position* pos, bool legal, bool allStages) {
 
             if ((scenario && sent == 0) || (scenario == 1 && sent == 1)) {
                 CHECK(toSmallMove(m) == (sent == 0 ? toSmallMove(pv) : tt));
-                CHECK(picker.stage == PICK_PREFERRED17);
+                CHECK(picker.stage == PICK_PREFERRED18);
             } else {
                 int stage = moveStage(pos, m);
                 CHECK((int)picker.stage == stage);
@@ -75,15 +75,15 @@ static void checkPicker(Position* pos, bool legal, bool allStages) {
             pos->currentDepth++;
             if (!canCaptureKing(pos)) {
                 generatePLMoves(pos);
-                MovePicker17 child = startMovePicker17(pos, 256, (int)pos->moves[256], 0, 0, m);
-                (void)nextMove17(&child);
+                MovePicker18 child = startMovePicker18(pos, 256, (int)pos->moves[256], 0, 0, m);
+                (void)nextMove18(&child);
             }
             unmove(pos, m);
             pos->currentDepth--;
             CHECK(pos->currentHash == hash);
         }
         CHECK(sent == count);
-        CHECK(nextMove17(&picker) == 0);
+        CHECK(nextMove18(&picker) == 0);
     }
 }
 

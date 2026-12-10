@@ -21,13 +21,13 @@ switch ($Candidate) {
         $options.EvalWeights = $weights
     }
 }
-& $buildScript -Versions 17 -Compiler $Compiler -OutDir $baselineDirectory
-& $buildScript -Versions 17 -Compiler $Compiler -OutDir $candidateDirectory @options
+& $buildScript -Versions 18 -Compiler $Compiler -OutDir $baselineDirectory
+& $buildScript -Versions 18 -Compiler $Compiler -OutDir $candidateDirectory @options
 Write-Host "Testing $Candidate against the reference, both versus Stockfish $StockfishElo."
 Write-Host "$($Pairs * 4) games at 3 seconds + 50 ms, with $Jobs concurrent pairs."
 & $Python (Join-Path $PSScriptRoot 'benchmarks/ab.py') match `
-    --baseline-binary (Join-Path $baselineDirectory 'v17.exe') `
-    --candidate-binary (Join-Path $candidateDirectory 'v17.exe') `
+    --baseline-binary (Join-Path $baselineDirectory 'v18.exe') `
+    --candidate-binary (Join-Path $candidateDirectory 'v18.exe') `
     --stockfish (Join-Path $PSScriptRoot 'stockfish.exe') --sf-elo $StockfishElo `
     --stockfish-only --time-control 3000+50 --pairs $Pairs --jobs $Jobs `
     --openings (Join-Path $PSScriptRoot 'test_pos_dataset_normal.txt') `
