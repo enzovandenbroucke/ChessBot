@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('all', 'uci', 'compare', 'gen-header', 'tests')][string]$Target = 'all',
+    [ValidateSet('all', 'uci', 'compare', 'datagen', 'gen-header', 'tests')][string]$Target = 'all',
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [string]$Compiler = 'gcc',
     [switch]$Native
@@ -34,6 +34,9 @@ if ($Target -in @('all', 'tests')) {
 
 if ($Target -in @('all', 'compare')) {
     Build-Program 'compare' @('CompareThread.c', 'Board.c', 'Position.c', 'Eval.c', 'NNUE.c', 'Data.c', 'Zobrist.c') @('-pthread', '-lm')
+}
+if ($Target -in @('all', 'datagen')) {
+    Build-Program 'datagen' @('datagen.c', 'Board.c', 'Position.c', 'Eval.c', 'NNUE.c', 'Data.c', 'Zobrist.c') @('-pthread', '-lm')
 }
 if ($Target -in @('all', 'gen-header')) {
     Build-Program 'gen-header' @('helpers/gen_header.c') @()

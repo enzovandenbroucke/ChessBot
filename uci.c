@@ -388,7 +388,7 @@ static void handleSetOption(Position* pos, char* args) {
         } else if (nnueLoadFile(uciEvalFile)) {
             nnueSetEnabled(uciUseNNUE);
             if (pos) nnueResetStack(pos);
-            printf("info string Loaded NNUE from %s\n", uciEvalFile);
+            printf("info string Loaded NNUE v%d from %s\n", nnueVersion(), uciEvalFile);
         } else {
             printf("info string Failed to load NNUE from %s (keeping %s)\n",
                    uciEvalFile, g_nnueActive ? "previous NNUE" : "HCE");

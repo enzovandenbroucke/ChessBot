@@ -39,13 +39,23 @@
 #define INF 300000
 #define MATE_THRESHOLD (INF - MAX_DEPTH)
 
-/* Modern (768 -> 512)x2 -> 1 SCReLU NNUE parameters (Bullet Chess768 compatible). */
-#define NNUE_INPUTS     768
-#define NNUE_HIDDEN     512
-#define NNUE_QA         255
-#define NNUE_QB         64
-#define NNUE_SCALE      400
-#define NNUE_STACK_SIZE (MAX_DEPTH + 8)
+/*
+ * Modern SCReLU NNUE parameters (Bullet compatible).
+ * Supports both:
+ *   - v1: (768 -> 512)x2 -> 1           (Chess768)
+ *   - v2: (768x4hm -> 768)x2 -> 8       (ChessBucketsMirrored + MaterialCount<8>)
+ */
+#define NNUE_BASE_INPUTS     768
+#define NNUE_V1_HIDDEN       512
+#define NNUE_V2_INPUT_BUCKETS 4
+#define NNUE_V2_INPUTS       (NNUE_BASE_INPUTS * NNUE_V2_INPUT_BUCKETS) /* 3072 */
+#define NNUE_V2_HIDDEN       768
+#define NNUE_V2_OUT_BUCKETS  8
+#define NNUE_MAX_HIDDEN      NNUE_V2_HIDDEN
+#define NNUE_QA              255
+#define NNUE_QB              64
+#define NNUE_SCALE           400
+#define NNUE_STACK_SIZE      (MAX_DEPTH + 8)
 
 typedef struct {
     int16_t subW[2];
@@ -54,12 +64,13 @@ typedef struct {
     int16_t addB[2];
     uint8_t numSub;
     uint8_t numAdd;
+    bool needRefresh[2]; /* Per-perspective refresh trigger on king bucket/mirror crossing */
 } NNUEDelta;
 
 typedef struct __attribute__((aligned(32))) {
-    int16_t acc[2][NNUE_HIDDEN]; /* [WHITE_INDEX / BLACK_INDEX][NNUE_HIDDEN] */
+    int16_t acc[2][NNUE_MAX_HIDDEN]; /* [WHITE_INDEX / BLACK_INDEX][hidden] */
     NNUEDelta delta;
-    bool computed;
+    bool computed[2];
 } NNUEAccumulator;
 
 // Cross-platform real-time measurement in milliseconds

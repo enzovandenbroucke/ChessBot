@@ -220,6 +220,53 @@ def run_tests():
             lines = read_until(proc, "bestmove ")
             assert re.fullmatch(r"[a-h][1-8][a-h][1-8][nbrq]?", lines[-1].split()[1]), lines[-1]
 
+            # Also test NNUE v2 (768x4hm -> 768)x2 -> 8 loading and exact Python-vs-C parity!
+            sys.path.insert(0, str(ROOT / "nnue"))
+            import validate_nnue as vn
+            v2_path = Path(tmpdir) / "test_v2_quantised.bin"
+            rng_v2 = 0x9E3779B9
+            def next_v2():
+                nonlocal rng_v2
+                rng_v2 = (1664525 * rng_v2 + 1013904223) & 0xFFFFFFFF
+                return rng_v2
+            with open(v2_path, "wb") as f:
+                for _ in range(vn.V2_INPUTS):
+                    row = [((next_v2() >> 24) - 128) for _ in range(vn.V2_HIDDEN)]
+                    f.write(struct.pack(f"<{vn.V2_HIDDEN}h", *row))
+                fb = [(((next_v2() >> 25) & 0x7F) - 32) for _ in range(vn.V2_HIDDEN)]
+                f.write(struct.pack(f"<{vn.V2_HIDDEN}h", *fb))
+                for _ in range(vn.V2_OUT_BUCKETS * 2):
+                    row = [((next_v2() >> 24) % 253) - 126 for _ in range(vn.V2_HIDDEN)]
+                    f.write(struct.pack(f"<{vn.V2_HIDDEN}h", *row))
+                ob = [200 - b * 55 for b in range(vn.V2_OUT_BUCKETS)]
+                f.write(struct.pack(f"<{vn.V2_OUT_BUCKETS}h", *ob))
+
+            net_v2 = vn.load_quantised_bin(v2_path)
+            send(proc, f"setoption name EvalFile value {v2_path}")
+            lines = read_until(proc, "info string Loaded NNUE v2")
+            assert any("Loaded NNUE v2" in l for l in lines), lines
+
+            v2_fens = [
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                "4k3/4p3/8/8/4P3/8/3R4/4K1r1 b - - 0 1",
+            ]
+            for fen in v2_fens:
+                send(proc, f"position fen {fen}")
+                send(proc, "eval")
+                ev_line = read_until(proc, "Eval (NNUE, stm):")[-1]
+                m = re.search(r"Eval \(NNUE, stm\): (-?\d+) cp", ev_line)
+                assert m, ev_line
+                got_cp = int(m.group(1))
+                exp_cp = vn.eval_fen_python(net_v2, fen)
+                assert got_cp == exp_cp, f"NNUE v2 mismatch on {fen}: C={got_cp}, Python={exp_cp}"
+
+            # Search runs cleanly with NNUE v2 active
+            send(proc, "position startpos")
+            send(proc, "go depth 5")
+            lines = read_until(proc, "bestmove ")
+            assert re.fullmatch(r"[a-h][1-8][a-h][1-8][nbrq]?", lines[-1].split()[1]), lines[-1]
+
             # Toggling UseNNUE off switches back to HCE
             send(proc, "setoption name UseNNUE value false")
             send(proc, "eval")

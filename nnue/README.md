@@ -1,78 +1,93 @@
-# Pipeline NNUE Moderne pour ChessBot (`(768 -> 512)x2 -> 1` SCReLU)
+# Pipeline NNUE Moderne pour ChessBot (v1 & v2 SCReLU + Self-Play Datagen)
 
-Ce dossier regroupe tout le pipeline d'entrainement, d'extraction et de validation pour le réseau NNUE moderne de ChessBot, compatible nativement avec `bitboards/NNUE.c` (accumulateur paresseux + AVX2, **789 506 octets**).
+`bitboards/NNUE.c` détecte automatiquement le format du fichier binaire Bullet `quantised.bin` au chargement (avec **Finny Tables** et noyaux AVX2 déroulés 4×) :
+
+| Version | Architecture | Taille | Détails |
+| :--- | :--- | :---: | :--- |
+| **NNUE v1** | `(768 → 512)×2 → 1` SCReLU | ~790 Ko | `Chess768` |
+| **NNUE v2** | **`(768×4hm → 768)×2 → 8` SCReLU** | **~4,52 Mo** | **4 King Input Buckets (miroir horizontal) + Factoriser `l0f` + Output Factoriser `l1s` + 8 Output Buckets (`MaterialCount<8>`)** |
+
+Les deux versions fonctionnent avec le **même binaire `chessbot.exe`** (pratique pour tester directement `v2` vs `v1` en SPRT via `option.EvalFile`).
+
+---
 
 ## Contenu du dossier
 
-- `extract_lichess.py` : télécharge en streaming `lichess_db_eval.jsonl.zst`, applique un **filtre strict de positions calmes (*quiet*)** (pas en échec, meilleur coup Stockfish ni capture ni promotion, profondeur >= 18, `|cp| <= 1500`), mélange aléatoirement les positions (`--shuffle`) et les encode directement au format binaire **Bullet `ChessBoard` (32 octets/position)**.
-- `bullet_trainer/` : projet Rust configuré pour **Bullet** (`jw1912/bullet`) sur **NVIDIA GTX 1660 Ti**.
-- `train_pytorch.py` : version **PyTorch corrigée et commentée** (valeur pédagogique) implémentant exactement la même architecture SCReLU et exportant le même fichier `quantised.bin` (789 506 octets).
-- `validate_nnue.py` : inspecte les poids d'un `quantised.bin` et vérifie l'équivalence exacte **au centipion près** entre Python et `chessbot.exe` (AVX2).
+- `../datagen.c` (`build/Release/datagen.exe`) : générateur multi-thread de parties en **self-play** au format binaire 32 octets Bullet (`.data`) avec **score de recherche + vrai résultat WDL (`0 / 0.5 / 1`)**.
+- `mix_and_split.py` : vérifie, mixe, mélange (en RAM ou par seaux externes pour > 45M positions) et sépare un jeu d'entraînement (`train_v2.data`) et un jeu de validation inédit (`val_v2.data`).
+- `extract_lichess.py` : extrait et mélange des positions calmes depuis `lichess_db_eval.jsonl.zst` vers le format Bullet `.data`.
+- `bullet_trainer/` : projet Rust **Bullet CUDA** (`NNUE v2` : `ChessBucketsMirrored` + `l0f` + Output Factoriser `l1s` + `MaterialCount<8>` + support validation set `test_set`).
+- `train_pytorch.py` : équivalent pédagogique en **PyTorch** pour l'architecture **NNUE v2**.
+- `validate_nnue.py` : auto-détecte v1 ou v2, inspecte les poids/biais par bucket et vérifie la parité exacte **à 0 cp** entre Python et `chessbot.exe` (AVX2).
 
 ---
 
-## Étape 1 — Télécharger, filtrer et mélanger 25M positions calmes Lichess
+## Workflow complet : Self-Play Datagen + Entraînement NNUE v2
 
+### 1. Générer les données de self-play (`datagen.exe`)
+
+Compiler (déjà fait par `build.ps1 -Target all -Native`) :
 ```powershell
-python bitboards/nnue/extract_lichess.py `
-    --target 25000000 `
-    --output bitboards/nnue/data/lichess_quiet.data `
-    --shuffle
+.\bitboards\build.ps1 -Target datagen -Native
 ```
 
-- Taille sur disque : **~800 Mo** pour 25 millions de positions (au lieu de plusieurs Go en texte).
-- Le flag `--shuffle` est **indispensable** car la base Lichess n'est pas mélangée aléatoirement.
-- Pour tester rapidement sur 1M positions d'abord, remplacez `--target 25000000` par `--target 1000000`.
+Lancer la génération (ex. **25M positions** à `5 000` nœuds/coup, ~3M pos/h sur 7–8 threads ; `Ctrl-C` sauvegarde proprement toutes les parties terminées, et `--append` permet de reprendre en plusieurs sessions) :
+```powershell
+.\bitboards\build\Release\datagen.exe `
+    --eval bitboards/resources/nnue.bin `
+    --output bitboards/nnue/data/selfplay_v18.data `
+    --positions 25000000 `
+    --threads 7 `
+    --nodes 5000
+```
+*(Astuce : passer `--nodes 4000` accélère encore d'environ +25% tout en gardant profondeur 7–9 ; vous pouvez interrompre avec `Ctrl-C` et reprendre plus tard en ajoutant `--append`.)*
 
----
-
-## Étape 2 — Prérequis Windows pour Bullet (une seule fois)
-
-1. **Rust** : installer via [rustup.rs](https://rustup.rs/) (choisir la toolchain MSVC par défaut).
-2. **Visual Studio Build Tools 2022** : cocher la charge de travail *Développement Desktop en C++* (fournit `cl.exe` et le linker MSVC requis par `nvcc` et Rust).
-3. **NVIDIA CUDA Toolkit** (12.x) : installer depuis [developer.nvidia.com/cuda-downloads](https://developer.nvidia.com/cuda-downloads) et vérifier dans un nouveau terminal :
-   ```powershell
-   rustc --version
-   nvcc --version
-   nvidia-smi
-   ```
-
----
-
-## Étape 3 — Entraîner le réseau sur GTX 1660 Ti avec Bullet
+### 2. Vérifier, mixer (`selfplay + Lichess`) et créer le split Train / Validation
 
 ```powershell
-cd bitboards/nnue/bullet_trainer
-cargo run --release -- ../data/lichess_quiet.data 40 0.0
+python bitboards/nnue/mix_and_split.py `
+    --input bitboards/nnue/data/selfplay_v18.data `
+    --input bitboards/nnue/data/lichess_quiet.data `
+    --train-output bitboards/nnue/data/train_v2.data `
+    --val-output bitboards/nnue/data/val_v2.data `
+    --val-count 250000
 ```
+*(Pour du 100% self-play dès que `selfplay_v18.data` dépasse 25–30M positions, retire simplement la ligne `--input bitboards/nnue/data/lichess_quiet.data` et passe `wdl = 0.50` à l'étape suivante.)*
 
-- **Paramètres** :
-  - `../data/lichess_quiet.data` : dataset filtré et mélangé.
-  - `40` : nombre de *superbatches* (~100M positions vues par superbatch, ~15–25 min sur GTX 1660 Ti).
-  - `0.0` : proportion WDL (`0.0` pour `lichess_db_eval` qui ne contient que les scores Stockfish ; passer à `0.5` si vous ajoutez des parties self-play avec résultat réel).
-- **Sortie** : Bullet sauvegarde automatiquement un checkpoint tous les 10 superbatches dans `checkpoints/chessbot-512-<sb>/quantised.bin`.
+### 3. Entraîner NNUE v2 sur GPU (Bullet CUDA + Validation Set)
 
----
+```powershell
+cd C:\Users\vande\Desktop\Chessbot\bitboards\nnue\bullet_trainer
+cargo run --release -- ../data/train_v2.data 24 0.35 ../data/val_v2.data
+```
+- `24` superbatches (`~50M` pos/superbatch ≈ 24 époques sur un mix 50M positions ; checkpoints sauvegardés tous les **2 superbatches**).
+- `0.35` = poids WDL recommandé pour un mix ~50/50 self-play + Lichess (`0.50` pour du 100% self-play).
+- Surveille la **validation loss** affichée à chaque superbatch et sélectionne le checkpoint au minimum de validation (pas d'overfitting !).
 
-## Étape 4 — Valider et activer le réseau dans ChessBot
+### 4. Valider et tester NNUE v2 vs NNUE v1 en SPRT (`fastchess`)
 
 1. **Vérifier les poids et la parité exacte Python ↔ C (AVX2)** :
    ```powershell
    python bitboards/nnue/validate_nnue.py `
-       bitboards/nnue/bullet_trainer/checkpoints/chessbot-512-40/quantised.bin `
+       bitboards/nnue/bullet_trainer/checkpoints/chessbot-v2-768-20/quantised.bin `
        --engine bitboards/build/Release/chessbot.exe
    ```
-2. **Installer comme réseau par défaut** (auto-chargé par `chessbot.exe` au démarrage) :
+2. **Copier le meilleur checkpoint dans `resources/`** :
    ```powershell
-   copy bitboards/nnue/bullet_trainer/checkpoints/chessbot-512-40/quantised.bin bitboards/resources/nnue.bin
+   copy bitboards/nnue/bullet_trainer/checkpoints/chessbot-v2-768-20/quantised.bin bitboards/resources/nnue_v2.bin
    ```
-3. **Tester le gain Elo NNUE vs HCE avec `fastchess`** (aucune recompilation requise, simple option UCI !) :
+3. **SPRT direct `NNUE v2` vs `NNUE v1` sur le même `chessbot.exe`** :
    ```powershell
    fastchess `
-       -engine cmd=bitboards/build/Release/chessbot.exe name=NNUE option.UseNNUE=true option.EvalFile=bitboards/resources/nnue.bin `
-       -engine cmd=bitboards/build/Release/chessbot.exe name=HCE  option.UseNNUE=false `
-       -each tc=8+0.08 option.Hash=32 `
-       -openings file=bitboards/test_pos_dataset_opening.txt format=epd order=random `
-       -concurrency 4 -rounds 500 -repeat `
-       -sprt elo0=0 elo1=20 alpha=0.05 beta=0.05
+     -engine cmd=bitboards\build\Release\chessbot.exe name=NNUE-v2 option.UseNNUE=true option.EvalFile=bitboards/resources/nnue_v2.bin `
+     -engine cmd=bitboards\build\Release\chessbot.exe name=NNUE-v1 option.UseNNUE=true option.EvalFile=bitboards/resources/nnue.bin `
+     -each tc=5+0.05 option.Hash=32 `
+     -openings file=bitboards\test_pos_dataset_opening.txt format=epd order=random `
+     -concurrency 4 -rounds 500 -repeat `
+     -draw movenumber=40 movecount=8 score=10 -resign movecount=3 score=600 `
+     -sprt elo0=0 elo1=20 alpha=0.05 beta=0.05
+   ```
+4. **Une fois le SPRT validé, remplacer le réseau par défaut** :
+   ```powershell
+   copy bitboards/resources/nnue_v2.bin bitboards/resources/nnue.bin
    ```

@@ -318,40 +318,47 @@ static void checkNnueTree(Position* pos, int depth) {
     }
 }
 
-static void nnueRegressions(Position* pos) {
-    context = "NNUE lazy accumulator & SCReLU AVX2";
-    uint8_t* blob = calloc(1, NNUE_RAW_BYTES);
-    CHECK(blob != NULL);
-    if (!blob) return;
-
-    /* Deterministic pseudo-random quantized weights matching Bullet ranges. */
-    uint32_t rng = 0xC0FFEE17u;
+static uint8_t* makeSyntheticNnueBlob(size_t totalBytes, int numInputs, int hidden, int outBuckets, uint32_t seed) {
+    uint8_t* blob = calloc(1, totalBytes);
+    if (!blob) return NULL;
+    uint32_t rng = seed;
     size_t off = 0;
-    for (int i = 0; i < NNUE_INPUTS * NNUE_HIDDEN; i++) {
+    for (int i = 0; i < numInputs * hidden; i++) {
         rng = 1664525u * rng + 1013904223u;
-        int16_t v = (int16_t)((int)(rng >> 24) - 128); /* [-128..127] */
+        int16_t v = (int16_t)((int)(rng >> 24) - 128);
         blob[off++] = (uint8_t)(v & 0xFF);
         blob[off++] = (uint8_t)((v >> 8) & 0xFF);
     }
-    for (int i = 0; i < NNUE_HIDDEN; i++) {
+    for (int i = 0; i < hidden; i++) {
         rng = 1664525u * rng + 1013904223u;
-        int16_t v = (int16_t)((int)((rng >> 25) & 0x7F) - 32); /* [-32..95] */
+        int16_t v = (int16_t)((int)((rng >> 25) & 0x7F) - 32);
         blob[off++] = (uint8_t)(v & 0xFF);
         blob[off++] = (uint8_t)((v >> 8) & 0xFF);
     }
-    for (int i = 0; i < 2 * NNUE_HIDDEN; i++) {
+    for (int i = 0; i < outBuckets * 2 * hidden; i++) {
         rng = 1664525u * rng + 1013904223u;
-        int16_t v = (int16_t)((int)((rng >> 24) % 253) - 126); /* [-126..126] */
+        int16_t v = (int16_t)((int)((rng >> 24) % 253) - 126);
         blob[off++] = (uint8_t)(v & 0xFF);
         blob[off++] = (uint8_t)((v >> 8) & 0xFF);
     }
-    int16_t outB = 420;
-    blob[off++] = (uint8_t)(outB & 0xFF);
-    blob[off++] = (uint8_t)((outB >> 8) & 0xFF);
-    CHECK(off == NNUE_RAW_BYTES);
+    for (int b = 0; b < outBuckets; b++) {
+        int16_t outB = (int16_t)(420 - b * 95);
+        blob[off++] = (uint8_t)(outB & 0xFF);
+        blob[off++] = (uint8_t)((outB >> 8) & 0xFF);
+    }
+    CHECK(off == totalBytes);
+    return blob;
+}
 
-    CHECK(nnueLoadBuffer(blob, NNUE_RAW_BYTES));
-    CHECK(nnueIsLoaded() && g_nnueActive);
+static void nnueRegressions(Position* pos) {
+    /* --- NNUE v1: (768 -> 512)x2 -> 1 --- */
+    context = "NNUE v1 lazy accumulator & SCReLU AVX2";
+    uint8_t* blobV1 = makeSyntheticNnueBlob(NNUE_V1_RAW_BYTES, NNUE_BASE_INPUTS, NNUE_V1_HIDDEN, 1, 0xC0FFEE17u);
+    CHECK(blobV1 != NULL);
+    if (!blobV1) return;
+
+    CHECK(nnueLoadBuffer(blobV1, NNUE_V1_RAW_BYTES));
+    CHECK(nnueIsLoaded() && g_nnueActive && nnueVersion() == 1);
 
     /* Symmetry check: mirrored color-swapped positions must yield identical STM eval. */
     load(pos, "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
@@ -362,7 +369,6 @@ static void nnueRegressions(Position* pos) {
     CHECK(symB == nnueEvaluateScalar(pos));
     CHECK(symW == symB);
 
-    /* Incremental vs fresh across castling, en passant, promotions, captures, null moves. */
     const char* fens[] = {
         START_FEN,
         "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
@@ -374,7 +380,6 @@ static void nnueRegressions(Position* pos) {
         nnueRefresh(pos);
         checkNnueTree(pos, 2);
 
-        /* Null move must preserve both accumulators while swapping STM perspective. */
         NullMoveState nms;
         makeNullMove(pos, &nms);
         CHECK(nnueEvaluate(pos) == nnueEvaluateScalar(pos));
@@ -398,7 +403,7 @@ static void nnueRegressions(Position* pos) {
         }
     }
 
-    /* Endgame mop-up fallback for <=4 pieces or bare-king positions under NNUE. */
+    /* Endgame mop-up fallback for bare-king positions under NNUE. */
     load(pos, "4k3/8/8/8/8/8/8/4K2Q w - - 0 1");
     int kqCenter = evalNew(pos);
     load(pos, "k7/8/2K5/8/8/8/8/7Q w - - 0 1");
@@ -408,6 +413,44 @@ static void nnueRegressions(Position* pos) {
     CHECK(evalNew(pos) < -400);
     load(pos, "4k3/8/8/8/8/8/4P3/4K2R w - - 0 1");
     CHECK(evalNew(pos) > 500);
+    free(blobV1);
+
+    /* --- NNUE v2: (768x4hm -> 768)x2 -> 8 --- */
+    context = "NNUE v2 king buckets, horizontal mirroring & 8 output buckets";
+    uint8_t* blobV2 = makeSyntheticNnueBlob(NNUE_V2_RAW_BYTES, NNUE_V2_INPUTS, NNUE_V2_HIDDEN, NNUE_V2_OUT_BUCKETS, 0xBEEF2026u);
+    CHECK(blobV2 != NULL);
+    if (!blobV2) return;
+
+    CHECK(nnueLoadBuffer(blobV2, NNUE_V2_RAW_BYTES));
+    CHECK(nnueIsLoaded() && g_nnueActive && g_nnueMirrored && nnueVersion() == 2);
+
+    /* Horizontal mirror symmetry: mirroring a..h <-> h..a must yield identical v2 eval! */
+    load(pos, "r3k2r/pppq1ppp/2np1n2/4p3/2B1P3/2NP1N2/PPP2PPP/R2Q1RK1 w kq - 0 1");
+    int leftEval = nnueEvaluate(pos);
+    CHECK(leftEval == nnueEvaluateScalar(pos));
+    load(pos, "r2k3r/ppp1qppp/2n1pn2/3p4/3P1B2/2N1PN2/PPP2PPP/1KR1Q2R w kq - 0 1");
+    int rightEval = nnueEvaluate(pos);
+    CHECK(rightEval == nnueEvaluateScalar(pos));
+    CHECK(leftEval == rightEval);
+
+    /* Vertical + color-swap symmetry on v2. */
+    load(pos, "r3k2r/8/8/8/8/8/4P3/R3K2R w KQkq - 0 1");
+    int v2W = nnueEvaluate(pos);
+    load(pos, "r3k2r/4p3/8/8/8/8/8/R3K2R b KQkq - 0 1");
+    int v2B = nnueEvaluate(pos);
+    CHECK(v2W == v2B);
+
+    /* Incremental vs fresh across castling (bucket crossing!), king walks across d/e & rank 2/3, ep, promos. */
+    const char* v2Fens[] = {
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "4k3/3p4/8/8/3PK3/8/3P4/8 w - - 0 1",
+        "r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 2"
+    };
+    for (size_t f = 0; f < sizeof(v2Fens) / sizeof(v2Fens[0]); f++) {
+        load(pos, v2Fens[f]);
+        nnueRefresh(pos);
+        checkNnueTree(pos, 2);
+    }
 
     /* Disabling and unloading cleanly restore HCE. */
     load(pos, START_FEN);
@@ -416,9 +459,9 @@ static void nnueRegressions(Position* pos) {
     nnueSetEnabled(true);
     CHECK(g_nnueActive && evalNew(pos) == nnueEvaluateScalar(pos));
     nnueUnload();
-    CHECK(!nnueIsLoaded() && !g_nnueActive && evalNew(pos) == evalNewHCE(pos));
+    CHECK(!nnueIsLoaded() && !g_nnueActive && nnueVersion() == 0 && evalNew(pos) == evalNewHCE(pos));
 
-    free(blob);
+    free(blobV2);
 }
 
 int main(int argc, char **argv) {

@@ -222,7 +222,8 @@ void initBoard(Position* pos,char* fen){
     pos->repetitionStart = 0;
     pos->currentDepth = 0;
     pos->nnuePly = 0;
-    pos->nnueStack[0].computed = false;
+    pos->nnueStack[0].computed[WHITE_INDEX] = false;
+    pos->nnueStack[0].computed[BLACK_INDEX] = false;
     pos->inBook = true;
     pos->nodeCount = 0;
     pos->stopSearch = false;
