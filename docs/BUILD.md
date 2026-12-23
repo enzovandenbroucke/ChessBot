@@ -8,7 +8,7 @@ Put the compiler's `bin` directory on PATH for both compilation and execution.
 From the repository root:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Configuration Release -Native
 powershell -NoProfile -ExecutionPolicy Bypass -File .\test.ps1 -Configuration Release -Extended
 ```
 
@@ -19,22 +19,45 @@ already permitted, you can use `.\build.ps1` and `.\test.ps1` directly.
 
 | Target | Output | Purpose |
 | --- | --- | --- |
-| `tests` | `engine-tests.exe` | Engine checks and reference perft |
+| `uci` | `chessbot.exe` | Native UCI engine (v18 with NNUE v1/v2 & classical fallback) |
+| `datagen` | `datagen.exe` | Multi-threaded self-play Bullet `.data` generator |
+| `tests` | `engine-tests.exe`, `staged-picker-tests.exe` | Engine checks, NNUE parity, staged picker checks and reference perft |
 | `compare` | `compare.exe` | Older multithreaded Stockfish calibration runner |
 | `gen-header` | `gen-header.exe` | Convert text tables into C headers |
 
-`all` builds these three targets. Outputs go to `build/Release/` or `build/Debug/`.
-Release uses `-std=gnu11 -O3 -Wall -Wextra`, without `-march=native`; Debug uses
-`-O0 -g`. Assertions remain enabled.
+`all` builds every target above. Outputs go to `build/Release/` or `build/Debug/`.
+Portable Release builds use `-std=gnu11 -Wall -Wextra -O3 -DNDEBUG`; passing
+`-Native` adds `-march=native -flto=auto`, enabling AVX2/BMI2 instructions for
+the NNUE SIMD kernels. Debug builds use `-O0 -g` with assertions enabled.
 
 ```powershell
+.\build.ps1 -Target uci -Configuration Release -Native
+.\build.ps1 -Target datagen -Configuration Release -Native
 .\build.ps1 -Target tests -Configuration Debug
 .\build.ps1 -Compiler 'C:\path\to\gcc.exe'
 ```
 
-Compilation doesn't run the programs. Use `test.ps1` for tests, the
-[browser guide](WEB.md) for WebAssembly, and [METRICS.md](METRICS.md) for the
-configurable version benchmarks.
+Compilation doesn't run the programs. Use `test.ps1` and `tests/uci_tests.py`
+for verification, the [browser guide](WEB.md) for WebAssembly,
+[nnue/README.md](../nnue/README.md) for training NNUE weights, and
+[METRICS.md](METRICS.md) for historical version benchmarks.
+
+## NNUE weights and UCI options
+
+`chessbot.exe` loads `resources/nnue.bin` by default (relative to the working
+directory or executable directory) and auto-detects both NNUE v1 and NNUE v2
+Bullet `quantised.bin` files. Binary `.bin` networks in `resources/` are ignored
+by Git; see [nnue/README.md](../nnue/README.md) to train or export one.
+
+Supported UCI options:
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `Hash` | `64` MiB | Transposition table size |
+| `Threads` | `1` | Single-threaded search (`1`) |
+| `Move Overhead` | `30` ms | Safety margin subtracted from clock allocation |
+| `UseNNUE` | `true` | Falls back to classical PeSTO HCE when `false` or no network is loaded |
+| `EvalFile` | `resources/nnue.bin` | Path to a Bullet v1 or v2 quantized network |
 
 ## Calibration resources
 

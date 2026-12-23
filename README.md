@@ -3,8 +3,8 @@
 A chess engine I built in C to learn about game-tree search, data representation,
 SIMD optimization and neural evaluation. The current version, **v18**, ships as a
 native **UCI** engine powered by a custom **NNUE v2** network (estimated
-**~3260–3280 CCRL Blitz**), and can also be played directly in the browser through
-WebAssembly (using the classical HCE evaluator).
+**~3317 CCRL Blitz**, 95% CI: 3272–3363), and can also be played directly in the
+browser through WebAssembly (using the classical HCE evaluator).
 
 ## Why I built it
 
@@ -91,12 +91,12 @@ python .\tests\uci_tests.py .\build\Release\chessbot.exe
 ```
 
 `build.ps1` compiles `chessbot.exe` (UCI engine), `datagen.exe` (self-play
-generator) and the test binaries. Portable Release builds use `-O3`; adding
-`-Native` enables `-march=native` (AVX2/BMI2) for NNUE SIMD acceleration. The
-test suite covers move encoding, FEN, special moves, state restoration, hashes,
-evaluation, NNUE scalar/SIMD parity, UCI compliance and reference perft
-positions. [Build details](docs/BUILD.md) and [test coverage](docs/TESTING.md)
-are documented separately.
+generator) and the test binaries. Portable Release builds use `-O3 -DNDEBUG`;
+adding `-Native` enables `-march=native -flto=auto` (AVX2/BMI2) for NNUE SIMD
+acceleration. The test suite covers move encoding, FEN, special moves, state
+restoration, hashes, evaluation, NNUE scalar/SIMD parity, UCI compliance and
+reference perft positions. [Build details](docs/BUILD.md) and
+[test coverage](docs/TESTING.md) are documented separately.
 
 ## NNUE & training pipeline
 
@@ -162,7 +162,7 @@ colors:
 | Milestone | Evaluation / Changes | Key result (`5+0.05s`) | Estimated CCRL Blitz |
 | --- | --- | --- | ---: |
 | **v18 (NNUE v1)** | `(768 → 512)×2 → 1` trained on 25M quiet Lichess evals + search upgrades (`improving`, TT eval refinement, pawn corrhist, 1-ply conthist, capture history, node TM) | `26.5%` (`8W / 37D / 55L`) vs Stockfish UCI Elo 3190; `41.0 / 300` in 300-game CCRL gauntlet | ~3210 |
-| **v18 (NNUE v2)** | `(768×4hm → 768)×2 → 8` + Finny Tables + AVX2, trained on 40M mixed positions (25M Lichess + 15M ChessBot v18 self-play) | **+65.75 ± 35.11 Elo** vs NNUE v1 in SPRT `[0, 20]` (`113W / 64L / 85D`, `59.35%`, `LOS 99.99%`); jumped to **`38.0%`** (`22W / 32D / 46L`, ~`+92 Elo`) vs Stockfish 3190 | **~3260–3280** |
+| **v18 (NNUE v2)** | `(768×4hm → 768)×2 → 8` + Finny Tables + AVX2, trained on 40M mixed positions (25M Lichess + 15M ChessBot v18 self-play) | **+65.75 ± 35.11 Elo** vs NNUE v1 in SPRT `[0, 20]` (`113W / 64L / 85D`, `59.35%`, `LOS 99.99%`); calibrated 300-game gauntlet: **`64.5%`** vs Halogen 10 (3194), **`51.0%`** vs Stash 34.0 (3328), **`37.0%`** vs SF-3190 (0 forfeits) | **~3317 ± 46** *(3272–3363)* |
 
 ## Credits
 

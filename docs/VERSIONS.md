@@ -1,8 +1,9 @@
 # Version history
 
 I kept earlier search implementations to compare each change with the previous
-version. This repository includes v10–v17; the earlier versions are documented
-below. The current engine is v17, with classical evaluation.
+version. This repository includes v10–v18; the earlier versions are documented
+below. The current engine is **v18**, with a Bullet-trained **NNUE v2**
+evaluator (and classical PeSTO HCE fallback for WebAssembly and `UseNNUE=false`).
 
 ## Development
 
@@ -26,8 +27,46 @@ below. The current engine is v17, with classical evaluation.
 | v15 | Fixes, pawn structure and mobility experiments | Improve the classical evaluator |
 | v16 | Late-move pruning, countermoves, internal iterative reduction, singular extensions | Further search selectivity |
 | v17 | King safety, rook activity and dynamic time management | Improve evaluation and allocation of thinking time |
+| v18 | Native UCI, modern search (`improving`, TT eval refinement, pawn corrhist, 1-ply conthist, `capHist`, node TM), NNUE v1 → **NNUE v2** (`(768×4hm → 768)×2 → 8` + Finny Tables + AVX2) and self-play `datagen.c` | Break past the classical HCE plateau into the ~3300+ CCRL Blitz tier |
 
-## Current comparisons
+## v18 & NNUE results (December 2026)
+
+All v18 matches below were played with `fastchess` at **5 s + 0.05 s/move**,
+64 MiB hash, single-threaded, reversed colors from `test_pos_dataset_opening.txt`
+(`-draw movenumber=40 movecount=8 score=10 -resign movecount=3 score=600`).
+
+### NNUE v2 vs NNUE v1 (SPRT)
+
+Moving from **NNUE v1** `(768 → 512)×2 → 1` (trained on 25M quiet Lichess
+Stockfish-scored positions) to **NNUE v2** `(768×4hm → 768)×2 → 8` with Finny
+Tables, 4× unrolled AVX2 kernels, output factoriser `l1s`, and a 40M mixed
+dataset (25M Lichess + 15M ChessBot v18 self-play positions) passed SPRT
+`[0.00, 20.00]` (`alpha=0.05, beta=0.05`) in 262 games:
+
+- **Score**: `113W / 85D / 64L` = `155.5 / 262` (**59.35%**)
+- **Elo gain**: **+65.75 ± 35.11 Elo** (`nElo +80.98`, `LOS 99.99%`, `LLR +2.96`)
+
+### Calibrated 300-game CCRL Blitz gauntlet (v18 + NNUE v2)
+
+To anchor v18 + NNUE v2 with tight confidence intervals (avoiding extreme
+one-sided scores against 3600–3750 engines), I ran a 300-game `5+0.05s`
+gauntlet against two CCRL Blitz reference engines bracketing ChessBot plus
+Stockfish 18 (`UCI_Elo=3190`). **0 forfeits and 0 crashes** across all 300 games:
+
+| Opponent | Reference rating | W / D / L | Score | ΔElo (95% CI) | Implied Elo (95% CI) |
+| --- | :---: | :---: | ---: | ---: | ---: |
+| **Halogen 10** | 3194 CCRL Blitz | 58 / 13 / 29 | **64.5%** | +104 (+40 to +175) | **3298** (3234–3369) |
+| **Stash 34.0** | 3328 CCRL Blitz | 41 / 20 / 39 | **51.0%** | +7 (−55 to +69) | **3335** (3273–3397) |
+| **Stockfish 18 (`UCI_Elo=3190`)** | 3190 UCI\_Elo *(FIDE/Lichess scale)* | 24 / 26 / 50 | **37.0%** | −93 (−156 to −34) | — |
+
+- **Pooled CCRL Blitz MLE (Halogen 10 + Stash 34.0, 200 games)**:
+  **3317 ± 46 Elo** (95% CI: **3272–3363**).
+- Note on `SF-3190`: Stockfish's `UCI_Elo` is calibrated to a FIDE/Lichess scale
+  that plays noticeably stronger than nominal CCRL Blitz; across consecutive
+  100-game runs vs `SF-3190`, v18 progressed from **26.5%** (NNUE v1) to
+  **38.0%** and **37.0%** (NNUE v2), confirming ~+85–90 Elo vs Stockfish as well.
+
+## Classical HCE comparisons (October 2026)
 
 My [October 2026 results](../results/2026-10-02/README.md) compare all eight
 included versions under one protocol: 3 seconds + 50 ms per move, no opening

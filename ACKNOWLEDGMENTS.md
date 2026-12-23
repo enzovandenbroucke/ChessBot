@@ -12,7 +12,11 @@ and move representations.
 | Ronald Friederich's [PeSTO tables](https://chessprogramming.org/PeSTO%27s_Evaluation_Function) | Piece values and piece-square tables |
 | [Polyglot format specification](https://hgm.nubati.net/book_format.html) | Random64 constants and opening-book hashing |
 | [Komodo opening-book collection](https://github.com/gmcheems-org/free-opening-books) | Optional book used during development; not bundled |
-| [Stockfish](https://stockfishchess.org/) | Calibration opponent; I use Stockfish 18 |
+| [Stockfish](https://stockfishchess.org/) | Calibration opponent (Stockfish 18) and Lichess position evaluations |
+| Jamie Whiting's [Bullet](https://github.com/jw1912/bullet) | CUDA trainer and quantization pipeline for ChessBot NNUE v1 & v2 |
+| [Lichess Evaluation Database](https://database.lichess.org/#evals) | Quiet Stockfish-evaluated positions used alongside ChessBot self-play data |
+| [fastchess](https://github.com/Disservin/fastchess) | SPRT testing and multi-engine gauntlet runner |
+| [Halogen 10](https://github.com/KierenP/Halogen), [Stash 34.0](https://gitlab.com/mhouppin/stash-bot), [Koivisto 8.0](https://github.com/Luecx/Koivisto), [Clover 9.1](https://github.com/lucametehau/Clover) | External CCRL Blitz calibration opponents (installed separately) |
 | Colin M. L. Burnett's [chess pieces](https://en.wikipedia.org/wiki/User:Cburnett/GFDL_images/Chess) | Browser artwork; [BSD notice and sources](web/pieces/NOTICE.md) |
 | Niklas Fiekas's [python-chess](https://github.com/niklasf/python-chess) | Independent benchmark referee, PGN export and Stockfish communication |
 

@@ -58,10 +58,10 @@ python bitboards/nnue/mix_and_split.py `
 
 ```powershell
 cd C:\Users\vande\Desktop\Chessbot\bitboards\nnue\bullet_trainer
-cargo run --release -- ../data/train_v2.data 24 0.35 ../data/val_v2.data
+cargo run --release -- ../data/train_v2.data 12 0.0 ../data/val_v2.data
 ```
-- `24` superbatches (`~50M` pos/superbatch ≈ 24 époques sur un mix 50M positions ; checkpoints sauvegardés tous les **2 superbatches**).
-- `0.35` = poids WDL recommandé pour un mix ~50/50 self-play + Lichess (`0.50` pour du 100% self-play).
+- `12` superbatches (`~50M` pos/superbatch ≈ 15 époques sur un mix 40M positions ; checkpoints sauvegardés tous les **2 superbatches**).
+- `0.0` = poids WDL recommandé lorsqu'on mélange des positions Lichess (sans résultat WDL réel) et du self-play : `wdl = 0.0` préserve l'échelle des scores en centipions sans gonfler la variance. (Réserver un `wdl > 0` — par ex. `0.25–0.50` — à un dataset 100 % self-play issu d'un livre d'ouvertures équilibré, avec contrôle de la validation loss.)
 - Surveille la **validation loss** affichée à chaque superbatch et sélectionne le checkpoint au minimum de validation (pas d'overfitting !).
 
 ### 4. Valider et tester NNUE v2 vs NNUE v1 en SPRT (`fastchess`)
@@ -91,3 +91,15 @@ cargo run --release -- ../data/train_v2.data 24 0.35 ../data/val_v2.data
    ```powershell
    copy bitboards/resources/nnue_v2.bin bitboards/resources/nnue.bin
    ```
+
+---
+
+## Résultats validés (NNUE v2 en production)
+
+- **Dataset** : `39,75M` positions d'entraînement + `250k` validation (`25M lichess_quiet.data` + `15M selfplay_v18.data`), 12 superbatches, `wdl = 0.0`, `max|outW| = 104 ≤ 127` (fast-path AVX2 actif), **0 cp d'écart** Python ↔ C (AVX2).
+- **SPRT `5+0.05s` (`[0, 20]`) vs NNUE v1** : **`+65.75 ± 35.11 Elo`** (`113W / 85D / 64L`, `59.35%`, `LOS 99.99%`, `LLR +2.96`, H1 accepté en 262 parties).
+- **Gauntlet CCRL calibré (`300` parties `5+0.05s`, 0 forfait)** :
+  - vs **Halogen 10** (3194 CCRL Blitz) : **`64.5%`** (`58W / 13D / 29L`, `+104 Elo`, ~3298)
+  - vs **Stash 34.0** (3328 CCRL Blitz) : **`51.0%`** (`41W / 20D / 39L`, `+7 Elo`, ~3335)
+  - vs **Stockfish 18 `UCI_Elo=3190`** : **`37.0%`** (`24W / 26D / 50L`)
+  - **Estimation CCRL Blitz MLE (Halogen 10 + Stash 34.0)** : **`3317 ± 46 Elo`** *(IC 95 % : `3272–3363`)*.
